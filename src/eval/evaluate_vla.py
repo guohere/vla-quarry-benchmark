@@ -599,7 +599,7 @@ def plot_robustness_ablation(metrics: Dict[str, Any], output_path: Path) -> Path
         pad=12,
     )
     ax2.legend(
-        facecolor="#0F172A", edgecolor="#475569", labelcolor="#F8FAFC", loc="lower right", fontsize=9
+        facecolor="#0F172A", edgecolor="#475569", labelcolor="#F8FAFC", loc="upper right", fontsize=9
     )
 
     fig.tight_layout(pad=1.6)

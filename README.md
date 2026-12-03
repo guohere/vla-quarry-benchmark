@@ -6,13 +6,16 @@ An end-to-end **Vision-Language-Action (VLA)** robotics benchmark built with **M
 
 ## Demo Preview & Before/After Robustness Showcase
 
-> **Colab Artifact Placeholders:** After running Cell 5 of [`notebooks/run_on_colab.ipynb`](notebooks/run_on_colab.ipynb), copy `media/quarry_smolvla_demo.gif`, `media/before_after_dust_haze.gif`, and `results/robustness_ablation.png` from Google Drive into `docs/` to display the live counterfactual demo, side-by-side before/after comparison, and ablation chart below.
+### Side-by-Side Before vs. After Visual Augmentation (`dust_haze` Stress Test)
+Identical initial quarry scene & dust degradation — **Left:** Baseline SmolVLA (clean training only) vs. **Right:** SmolVLA + Vision Augmentation:
 
-```text
-![VLA Quarry Split-Screen Demo](docs/quarry_smolvla_demo.gif)
-![Before vs After Dust Haze Comparison](docs/before_after_dust_haze.gif)
-![Harsh-Environment Visual Robustness Ablation](docs/robustness_ablation.png)
-```
+![Before vs After Dust Haze Comparison](assets/before_after_dust_haze.gif)
+
+### Harsh-Environment Visual Robustness Ablation & Throughput (NVIDIA L4)
+
+![Harsh-Environment Visual Robustness Ablation](assets/robustness_ablation.png)
+
+> Full HD MP4 rollouts, 160-episode LeRobot dataset, and fine-tuned SmolVLA checkpoints are hosted on Hugging Face Hub: [`deepfakehiddenlayer/vla-quarry-smolvla`](https://huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla).
 
 ---
 

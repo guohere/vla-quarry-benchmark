@@ -11,6 +11,7 @@ outputs/
 results/
 *.mp4
 *.gif
+!assets/*.gif
 *.pt
 *.ckpt
 *.parquet
