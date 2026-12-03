@@ -205,7 +205,11 @@ class SmolVLARunner(BasePolicyRunner):
             action_tensor = self.policy(batch)
 
         if self.postprocessor is not None:
-            action_tensor = self.postprocessor(action_tensor)
+            try:
+                post_out = self.postprocessor(action_tensor)
+            except ValueError:
+                post_out = self.postprocessor({"action": action_tensor})
+            action_tensor = post_out["action"] if isinstance(post_out, dict) else post_out
 
         if self.device.type == "cuda":
             torch.cuda.synchronize()
