@@ -94,16 +94,77 @@ class SmolVLARunner(BasePolicyRunner):
         else:
             self.rename_map = dict(CAMERA_RENAME_MAP)
 
-        self.preprocessor = None
-        self.postprocessor = None
+        self.preprocessor, self.postprocessor = self._load_processors(
+            make_pre_post_processors=make_pre_post_processors
+        )
+
+    def _load_processors(self, make_pre_post_processors: Any) -> Tuple[Any, Any]:
+        """Load saved preprocessor & postprocessor from flat dir or legacy subdirs."""
+        ckpt = self.checkpoint_path
+        overrides = {"device_processor": {"device": str(self.device)}}
+
+        # 1. Legacy subdirectory layout (ckpt/preprocessor & ckpt/postprocessor)
+        pre_sub = ckpt / "preprocessor"
+        post_sub = ckpt / "postprocessor"
+        if pre_sub.exists() and post_sub.exists():
+            try:
+                from lerobot.processor import PolicyProcessorPipeline
+
+                pre = PolicyProcessorPipeline.from_pretrained(
+                    str(pre_sub),
+                    config_filename="policy_preprocessor.json",
+                    overrides=overrides,
+                )
+                post = PolicyProcessorPipeline.from_pretrained(
+                    str(post_sub),
+                    config_filename="policy_postprocessor.json",
+                )
+                print(f"[SmolVLARunner] Loaded processors from {pre_sub} & {post_sub}")
+                return pre, post
+            except Exception as sub_exc:
+                # Fallback if config_filename differs across LeRobot versions
+                try:
+                    from lerobot.processor import PolicyProcessorPipeline
+
+                    pre = PolicyProcessorPipeline.from_pretrained(str(pre_sub), overrides=overrides)
+                    post = PolicyProcessorPipeline.from_pretrained(str(post_sub))
+                    print(f"[SmolVLARunner] Loaded processors from {pre_sub} & {post_sub}")
+                    return pre, post
+                except Exception as exc2:
+                    print(f"[WARN] Subdir processor load failed ({sub_exc} / {exc2}); trying flat dir.")
+
+        # 2. Standard flat checkpoint layout (policy_preprocessor.json directly inside ckpt/)
         if make_pre_post_processors is not None:
             try:
-                self.preprocessor, self.postprocessor = make_pre_post_processors(
+                pre, post = make_pre_post_processors(
                     self.policy.config,
-                    pretrained_path=str(self.checkpoint_path),
+                    pretrained_path=str(ckpt),
+                    preprocessor_overrides=overrides,
                 )
-            except Exception:
-                self.preprocessor, self.postprocessor = (None, None)
+                print(f"[SmolVLARunner] Loaded processors from {ckpt}")
+                return pre, post
+            except TypeError:
+                pre, post = make_pre_post_processors(
+                    self.policy.config,
+                    pretrained_path=str(ckpt),
+                )
+                print(f"[SmolVLARunner] Loaded processors from {ckpt}")
+                return pre, post
+            except Exception as flat_exc:
+                # 3. Last resort: rebuild from base SmolVLA config so tokenizer always runs
+                print(
+                    f"[WARN] Could not load saved processors from {ckpt} ({flat_exc}); "
+                    "rebuilding from lerobot/smolvla_base."
+                )
+                return make_pre_post_processors(
+                    self.policy.config,
+                    pretrained_path="lerobot/smolvla_base",
+                    preprocessor_overrides=overrides,
+                )
+
+        raise RuntimeError(
+            f"Could not initialize LeRobot pre/post-processors for checkpoint {ckpt}."
+        )
 
     def reset(self, env: QuarryLoaderEnv, seed: int) -> None:
         if hasattr(self.policy, "reset"):

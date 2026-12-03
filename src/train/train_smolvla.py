@@ -205,9 +205,9 @@ def _save_checkpoint(
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     policy.save_pretrained(ckpt_dir)
     if preprocessor is not None and hasattr(preprocessor, "save_pretrained"):
-        preprocessor.save_pretrained(ckpt_dir / "preprocessor")
+        preprocessor.save_pretrained(ckpt_dir)
     if postprocessor is not None and hasattr(postprocessor, "save_pretrained"):
-        postprocessor.save_pretrained(ckpt_dir / "postprocessor")
+        postprocessor.save_pretrained(ckpt_dir)
 
     torch.save(
         {
