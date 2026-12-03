@@ -1,0 +1,242 @@
+<mujoco model="quarry_loader_worksite">
+  <compiler angle="radian" coordinate="local" inertiafromgeom="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" cone="elliptic" impratio="6" iterations="80" noslip_iterations="5">
+    <flag warmstart="enable"/>
+  </option>
+
+  <visual>
+    <global offwidth="640" offheight="640"/>
+    <headlight ambient="0.35 0.35 0.35" diffuse="0.65 0.63 0.58" specular="0.18 0.18 0.18"/>
+    <rgba haze="0.82 0.78 0.72 1"/>
+    <quality shadowsize="2048"/>
+    <map fogstart="7.0" fogend="18.0" znear="0.05" zfar="30.0"/>
+  </visual>
+
+  <asset>
+    <!-- Quarry ground & skybox textures -->
+    <texture name="sky_tex" type="skybox" builtin="gradient" rgb1="0.58 0.72 0.88" rgb2="0.86 0.82 0.75" width="512" height="512"/>
+    <texture name="quarry_dirt_tex" type="2d" builtin="checker" rgb1="0.56 0.49 0.39" rgb2="0.51 0.44 0.35" width="512" height="512" mark="random" markrgb="0.45 0.39 0.31" random="0.08"/>
+    <texture name="track_tex" type="2d" builtin="checker" rgb1="0.16 0.16 0.17" rgb2="0.22 0.22 0.23" width="256" height="256"/>
+
+    <material name="quarry_ground_mat" texture="quarry_dirt_tex" texrepeat="16 16" reflectance="0.03" roughness="0.95"/>
+    <material name="pad_mat" rgba="0.36 0.35 0.33 1" roughness="0.9"/>
+    <material name="rail_mat" rgba="0.24 0.25 0.27 1" specular="0.35" roughness="0.5"/>
+    <material name="chassis_dark" rgba="0.17 0.18 0.20 1" specular="0.25" roughness="0.6"/>
+    <material name="track_mat" texture="track_tex" texrepeat="6 2" roughness="0.85"/>
+    <material name="loader_yellow" rgba="0.92 0.67 0.08 1" specular="0.45" shininess="0.45"/>
+    <material name="cab_glass" rgba="0.15 0.26 0.35 0.72" specular="0.7" shininess="0.8"/>
+    <material name="steel_dark" rgba="0.28 0.30 0.33 1" specular="0.5" shininess="0.5"/>
+    <material name="bucket_steel" rgba="0.32 0.34 0.37 1" specular="0.45" shininess="0.4"/>
+    <material name="bucket_lip" rgba="0.52 0.54 0.56 1" specular="0.5" shininess="0.5"/>
+
+    <!-- Distinct materials for piles & hoppers -->
+    <material name="grey_rock_mat_a" rgba="0.48 0.50 0.53 1" roughness="0.92"/>
+    <material name="grey_rock_mat_b" rgba="0.56 0.58 0.61 1" roughness="0.90"/>
+    <material name="red_ore_mat_a" rgba="0.80 0.21 0.14 1" roughness="0.85"/>
+    <material name="red_ore_mat_b" rgba="0.70 0.17 0.12 1" roughness="0.88"/>
+
+    <!-- Left hopper = Safety Amber/Yellow marker; Right hopper = Industrial Cobalt Blue marker -->
+    <material name="left_hopper_wall" rgba="0.88 0.62 0.10 1" specular="0.25" roughness="0.6"/>
+    <material name="left_hopper_trim" rgba="0.96 0.78 0.16 1" specular="0.35" roughness="0.4"/>
+    <material name="right_hopper_wall" rgba="0.14 0.44 0.74 1" specular="0.25" roughness="0.6"/>
+    <material name="right_hopper_trim" rgba="0.22 0.58 0.90 1" specular="0.35" roughness="0.4"/>
+    <material name="hopper_floor_mat" rgba="0.18 0.19 0.21 1" roughness="0.9"/>
+    <material name="zone_grey_ring" rgba="0.52 0.54 0.57 0.55" roughness="0.95"/>
+    <material name="zone_red_ring" rgba="0.78 0.25 0.18 0.55" roughness="0.95"/>
+    <material name="berm_mat" rgba="0.47 0.40 0.31 1" roughness="0.95"/>
+  </asset>
+
+  <default>
+    <joint damping="4.0" armature="0.08"/>
+    <geom condim="4" friction="0.75 0.02 0.005" solref="0.008 1" solimp="0.95 0.99 0.001"/>
+    <default class="rock_geom">
+      <geom condim="6" friction="1.10 0.045 0.025" solref="0.006 1" solimp="0.96 0.995 0.0005" margin="0.001"/>
+    </default>
+    <default class="bucket_geom">
+      <geom condim="4" friction="0.92 0.03 0.008" solref="0.005 1" solimp="0.97 0.995 0.0005" margin="0.001"/>
+    </default>
+    <default class="hopper_geom">
+      <geom condim="4" friction="0.70 0.02 0.005" solref="0.008 1" solimp="0.95 0.99 0.001"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <!-- Sunlight & fill lights -->
+    <light name="sun" pos="2.5 -1.8 4.8" dir="-0.45 0.3 -0.84" diffuse="0.92 0.88 0.80" specular="0.25 0.25 0.25" directional="true" castshadow="true"/>
+    <light name="sky_fill" pos="-2.0 2.0 3.5" dir="0.5 -0.4 -0.75" diffuse="0.32 0.36 0.42" specular="0.05 0.05 0.05" directional="true" castshadow="false"/>
+
+    <!-- Overhead worksite camera: positioned behind loader so +Y = LEFT and -Y = RIGHT (matching cabin_cam) -->
+    <camera name="overhead_cam" pos="-1.32 0.0 2.28" xyaxes="0 -1 0 0.72 0 0.69" fovy="52"/>
+
+    <!-- Quarry ground plane: higher friction keeps rocks from skating ahead of scoop blade -->
+    <geom name="ground" type="plane" pos="0 0 0" size="12 12 0.1" material="quarry_ground_mat" friction="1.15 0.02 0.005"/>
+
+    <!-- Subtle quarry perimeter berms for visual realism (well outside workspace) -->
+    <geom name="berm_front" type="box" pos="2.55 0 0.16" size="0.25 2.4 0.16" material="berm_mat" contype="0" conaffinity="0"/>
+    <geom name="berm_left" type="box" pos="0.8 2.15 0.16" size="2.0 0.22 0.16" material="berm_mat" contype="0" conaffinity="0"/>
+    <geom name="berm_right" type="box" pos="0.8 -2.15 0.16" size="2.0 0.22 0.16" material="berm_mat" contype="0" conaffinity="0"/>
+
+    <!-- Guide rails visual pad under tracked loader -->
+    <geom name="loader_rail_left" type="box" pos="0.05 0.23 0.004" size="0.65 0.04 0.004" material="rail_mat" contype="0" conaffinity="0"/>
+    <geom name="loader_rail_right" type="box" pos="0.05 -0.23 0.004" size="0.65 0.04 0.004" material="rail_mat" contype="0" conaffinity="0"/>
+
+    <!-- Visual ground pads showing nominal pile zones (non-colliding decals) -->
+    <geom name="grey_zone_pad" type="cylinder" pos="1.12 0.42 0.0015" size="0.26 0.0015" material="zone_grey_ring" contype="0" conaffinity="0"/>
+    <geom name="red_zone_pad" type="cylinder" pos="1.12 -0.42 0.0015" size="0.26 0.0015" material="zone_red_ring" contype="0" conaffinity="0"/>
+
+    <!-- ==================== LEFT DUMP HOPPER (+Y, Amber/Yellow) ==================== -->
+    <body name="left_hopper" pos="0.20 1.05 0.0">
+      <site name="left_hopper_target" pos="0 0 0.20" size="0.03" rgba="1 0.85 0.1 0.0"/>
+      <!-- Heavy base floor -->
+      <geom name="lh_floor" class="hopper_geom" type="box" pos="0 0 0.03" size="0.30 0.30 0.03" material="hopper_floor_mat"/>
+      <!-- 4 vertical containment walls (inner cavity: [-0.26, 0.26] x [-0.26, 0.26], rim z = 0.34) -->
+      <geom name="lh_wall_xp" class="hopper_geom" type="box" pos="0.28 0 0.185" size="0.025 0.30 0.155" material="left_hopper_wall"/>
+      <geom name="lh_wall_xm" class="hopper_geom" type="box" pos="-0.28 0 0.185" size="0.025 0.30 0.155" material="left_hopper_wall"/>
+      <geom name="lh_wall_yp" class="hopper_geom" type="box" pos="0 0.28 0.185" size="0.26 0.025 0.155" material="left_hopper_wall"/>
+      <geom name="lh_wall_ym" class="hopper_geom" type="box" pos="0 -0.28 0.185" size="0.26 0.025 0.155" material="left_hopper_wall"/>
+      <!-- Flared funnel top lips to guide falling rocks inside -->
+      <geom name="lh_lip_xp" class="hopper_geom" type="box" pos="0.32 0 0.365" euler="0 0.48 0" size="0.018 0.34 0.06" material="left_hopper_trim"/>
+      <geom name="lh_lip_xm" class="hopper_geom" type="box" pos="-0.32 0 0.365" euler="0 -0.48 0" size="0.018 0.34 0.06" material="left_hopper_trim"/>
+      <geom name="lh_lip_yp" class="hopper_geom" type="box" pos="0 0.32 0.365" euler="-0.48 0 0" size="0.34 0.018 0.06" material="left_hopper_trim"/>
+      <geom name="lh_lip_ym" class="hopper_geom" type="box" pos="0 -0.32 0.365" euler="0.48 0 0" size="0.34 0.018 0.06" material="left_hopper_trim"/>
+      <!-- High-visibility marker beacon post on outer back corner -->
+      <geom name="lh_beacon_post" type="cylinder" pos="-0.33 0.33 0.26" size="0.025 0.26" material="left_hopper_trim" contype="0" conaffinity="0"/>
+      <geom name="lh_beacon_cap" type="box" pos="-0.33 0.33 0.54" size="0.06 0.06 0.04" material="left_hopper_trim" contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- ==================== RIGHT DUMP HOPPER (-Y, Industrial Blue) ==================== -->
+    <body name="right_hopper" pos="0.20 -1.05 0.0">
+      <site name="right_hopper_target" pos="0 0 0.20" size="0.03" rgba="0.15 0.55 1 0.0"/>
+      <geom name="rh_floor" class="hopper_geom" type="box" pos="0 0 0.03" size="0.30 0.30 0.03" material="hopper_floor_mat"/>
+      <geom name="rh_wall_xp" class="hopper_geom" type="box" pos="0.28 0 0.185" size="0.025 0.30 0.155" material="right_hopper_wall"/>
+      <geom name="rh_wall_xm" class="hopper_geom" type="box" pos="-0.28 0 0.185" size="0.025 0.30 0.155" material="right_hopper_wall"/>
+      <geom name="rh_wall_yp" class="hopper_geom" type="box" pos="0 0.28 0.185" size="0.26 0.025 0.155" material="right_hopper_wall"/>
+      <geom name="rh_wall_ym" class="hopper_geom" type="box" pos="0 -0.28 0.185" size="0.26 0.025 0.155" material="right_hopper_wall"/>
+      <!-- Flared funnel top lips -->
+      <geom name="rh_lip_xp" class="hopper_geom" type="box" pos="0.32 0 0.365" euler="0 0.48 0" size="0.018 0.34 0.06" material="right_hopper_trim"/>
+      <geom name="rh_lip_xm" class="hopper_geom" type="box" pos="-0.32 0 0.365" euler="0 -0.48 0" size="0.018 0.34 0.06" material="right_hopper_trim"/>
+      <geom name="rh_lip_yp" class="hopper_geom" type="box" pos="0 0.32 0.365" euler="-0.48 0 0" size="0.34 0.018 0.06" material="right_hopper_trim"/>
+      <geom name="rh_lip_ym" class="hopper_geom" type="box" pos="0 -0.32 0.365" euler="0.48 0 0" size="0.34 0.018 0.06" material="right_hopper_trim"/>
+      <!-- High-visibility marker beacon post (round cylinder marker vs square on left) -->
+      <geom name="rh_beacon_post" type="cylinder" pos="-0.33 -0.33 0.26" size="0.025 0.26" material="right_hopper_trim" contype="0" conaffinity="0"/>
+      <geom name="rh_beacon_cap" type="sphere" pos="-0.33 -0.33 0.55" size="0.065" material="right_hopper_trim" contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- ==================== 5-DoF ARTICULATED QUARRY LOADER ==================== -->
+    <body name="loader_base" pos="0 0 0.0">
+      <joint name="base_x" type="slide" axis="1 0 0" range="-0.30 0.45" damping="25.0" armature="1.0"/>
+      <!-- Tracked undercarriage -->
+      <geom name="track_left" type="box" pos="0 0.23 0.095" size="0.32 0.075 0.085" material="track_mat" mass="35"/>
+      <geom name="track_right" type="box" pos="0 -0.23 0.095" size="0.32 0.075 0.085" material="track_mat" mass="35"/>
+      <geom name="undercarriage_deck" type="box" pos="0 0 0.14" size="0.26 0.18 0.05" material="chassis_dark" mass="25"/>
+      <geom name="slew_ring" type="cylinder" pos="0 0 0.205" size="0.16 0.025" material="steel_dark" mass="10"/>
+
+      <!-- Rotating Turret / House -->
+      <body name="turret" pos="0 0 0.23">
+        <joint name="turret_yaw" type="hinge" axis="0 0 1" range="-2.10 2.10" damping="30.0" armature="0.5"/>
+        <!-- Main house & counterweight -->
+        <geom name="turret_body" type="box" pos="-0.06 0 0.11" size="0.28 0.21 0.11" material="loader_yellow" mass="22"/>
+        <geom name="counterweight" type="box" pos="-0.33 0 0.13" size="0.07 0.22 0.12" material="chassis_dark" mass="25"/>
+        <!-- Operator Cab offset slightly on left-top of turret -->
+        <geom name="cab_frame" type="box" pos="-0.02 0.11 0.29" size="0.17 0.11 0.11" material="chassis_dark" mass="5"/>
+        <geom name="cab_roof" type="box" pos="-0.02 0.11 0.41" size="0.18 0.12 0.015" material="loader_yellow" mass="1.5"/>
+        <geom name="cab_windshield" type="box" pos="0.155 0.11 0.30" size="0.008 0.095 0.085" material="cab_glass" contype="0" conaffinity="0"/>
+        <!-- Boom mount ears -->
+        <geom name="boom_mount" type="box" pos="0.14 0 0.12" size="0.06 0.08 0.08" material="steel_dark" mass="4"/>
+
+        <!-- Cabin camera mounted on operator cab brow facing bucket & piles (+X forward, +Y left) -->
+        <camera name="cabin_cam" pos="0.16 0.13 0.55" xyaxes="0 -1 0 0.42 0 0.907" fovy="60"/>
+
+        <!-- BOOM LINK (length L1 = 0.72 m along +X; axis 0 -1 0 so positive angle lifts UP) -->
+        <body name="boom" pos="0.16 0 0.14">
+          <joint name="boom_pitch" type="hinge" axis="0 -1 0" range="-0.35 1.45" damping="8.0" armature="0.30"/>
+          <geom name="boom_spar" type="box" pos="0.36 0 0" size="0.36 0.045 0.052" material="loader_yellow" mass="7.5"/>
+          <geom name="boom_pin_base" type="cylinder" pos="0 0 0" euler="1.5708 0 0" size="0.048 0.065" material="steel_dark" contype="0" conaffinity="0"/>
+          <geom name="boom_hyd_cyl" type="capsule" fromto="0.06 0 -0.09 0.42 0 -0.05" size="0.022" material="steel_dark" contype="0" conaffinity="0"/>
+
+          <!-- STICK LINK (length L2 = 0.62 m along +X) -->
+          <body name="stick" pos="0.72 0 0">
+            <joint name="stick_pitch" type="hinge" axis="0 -1 0" range="-2.40 0.30" damping="6.0" armature="0.20"/>
+            <geom name="stick_spar" type="box" pos="0.31 0 0" size="0.31 0.038 0.042" material="loader_yellow" mass="5.0"/>
+            <geom name="stick_pin" type="cylinder" pos="0 0 0" euler="1.5708 0 0" size="0.042 0.058" material="steel_dark" contype="0" conaffinity="0"/>
+
+            <!-- CONCAVE SCOOP BUCKET (inner width = 0.32 m, depth = 0.28 m, height = 0.17 m) -->
+            <body name="bucket" pos="0.62 0 0">
+              <joint name="bucket_curl" type="hinge" axis="0 -1 0" range="-2.10 2.10" damping="4.0" armature="0.12"/>
+              <geom name="bucket_wrist_pin" type="cylinder" pos="0 0 0" euler="1.5708 0 0" size="0.036 0.055" material="steel_dark" contype="0" conaffinity="0"/>
+
+              <!-- Bucket rear wall (starts flush with floor at z=-0.055, rises to z=+0.125) -->
+              <geom name="bucket_back" class="bucket_geom" type="box" pos="0.02 0 0.035" size="0.012 0.175 0.090" material="bucket_steel" mass="1.5"/>
+              <!-- Bucket bottom floor plate (bottom at z=-0.063, top at z=-0.047) -->
+              <geom name="bucket_bottom" class="bucket_geom" type="box" pos="0.132 0 -0.055" size="0.112 0.175 0.008" material="bucket_steel" mass="1.6"/>
+              <!-- Tapered ultra-low-friction cutting ramp lip so rocks glide cleanly into bowl -->
+              <geom name="bucket_lip" type="box" pos="0.275 0 -0.059" euler="0 0.07 0" size="0.038 0.172 0.003" material="bucket_lip" mass="0.4" condim="3" friction="0.10 0.002 0.001" solref="0.005 1" solimp="0.97 0.995 0.0005"/>
+              <!-- Left and right bucket cheek plates extending forward to funnel rocks inward -->
+              <geom name="bucket_side_l" class="bucket_geom" type="box" pos="0.158 0.168 0.035" size="0.142 0.011 0.090" material="bucket_steel" mass="0.9"/>
+              <geom name="bucket_side_r" class="bucket_geom" type="box" pos="0.158 -0.168 0.035" size="0.142 0.011 0.090" material="bucket_steel" mass="0.9"/>
+              <!-- Top spill-guard lip at back of bucket -->
+              <geom name="bucket_top_guard" class="bucket_geom" type="box" pos="0.060 0 0.122" euler="0 0.25 0" size="0.045 0.175 0.009" material="loader_yellow" mass="0.35"/>
+
+              <!-- Sites for kinematics & diagnostics -->
+              <site name="bucket_tip" pos="0.305 0 -0.062" size="0.012" rgba="1 0.2 0.2 0.0"/>
+              <site name="bucket_center" pos="0.14 0 0.01" size="0.015" rgba="0.2 1 0.2 0.0"/>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+
+    <!-- ==================== MATERIAL PILE 1: GREY AGGREGATE (4 boulders) ==================== -->
+    <body name="grey_rock_0" pos="1.10 0.42 0.04">
+      <freejoint name="grey_rock_0_jnt"/>
+      <geom name="grey_rock_0_g1" class="rock_geom" type="ellipsoid" size="0.039 0.036 0.031" material="grey_rock_mat_a" mass="0.18"/>
+      <geom name="grey_rock_0_g2" class="rock_geom" type="box" pos="0.004 0.003 0.004" euler="0.45 0.35 0.6" size="0.025 0.024 0.022" material="grey_rock_mat_b" mass="0.04" contype="0" conaffinity="0"/>
+    </body>
+    <body name="grey_rock_1" pos="1.17 0.38 0.04">
+      <freejoint name="grey_rock_1_jnt"/>
+      <geom name="grey_rock_1_g1" class="rock_geom" type="ellipsoid" size="0.037 0.040 0.030" material="grey_rock_mat_b" mass="0.18"/>
+      <geom name="grey_rock_1_g2" class="rock_geom" type="box" pos="-0.004 0.004 0.003" euler="0.3 0.5 0.4" size="0.024 0.025 0.022" material="grey_rock_mat_a" mass="0.04" contype="0" conaffinity="0"/>
+    </body>
+    <body name="grey_rock_2" pos="1.15 0.47 0.04">
+      <freejoint name="grey_rock_2_jnt"/>
+      <geom name="grey_rock_2_g1" class="rock_geom" type="ellipsoid" size="0.038 0.035 0.032" material="grey_rock_mat_a" mass="0.18"/>
+      <geom name="grey_rock_2_g2" class="rock_geom" type="box" pos="0.003 -0.004 0.003" euler="0.55 0.25 0.35" size="0.024 0.024 0.022" material="grey_rock_mat_b" mass="0.04" contype="0" conaffinity="0"/>
+    </body>
+    <body name="grey_rock_3" pos="1.07 0.46 0.04">
+      <freejoint name="grey_rock_3_jnt"/>
+      <geom name="grey_rock_3_g1" class="rock_geom" type="ellipsoid" size="0.036 0.038 0.031" material="grey_rock_mat_b" mass="0.18"/>
+      <geom name="grey_rock_3_g2" class="rock_geom" type="box" pos="-0.003 -0.003 0.004" euler="0.2 0.4 0.7" size="0.025 0.023 0.022" material="grey_rock_mat_a" mass="0.04" contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- ==================== MATERIAL PILE 2: RED ORE (4 boulders) ==================== -->
+    <body name="red_ore_0" pos="1.10 -0.42 0.04">
+      <freejoint name="red_ore_0_jnt"/>
+      <geom name="red_ore_0_g1" class="rock_geom" type="ellipsoid" size="0.039 0.036 0.031" material="red_ore_mat_a" mass="0.18"/>
+      <geom name="red_ore_0_g2" class="rock_geom" type="box" pos="0.004 0.004 0.004" euler="0.4 0.35 0.55" size="0.025 0.024 0.022" material="red_ore_mat_b" mass="0.04" contype="0" conaffinity="0"/>
+    </body>
+    <body name="red_ore_1" pos="1.17 -0.38 0.04">
+      <freejoint name="red_ore_1_jnt"/>
+      <geom name="red_ore_1_g1" class="rock_geom" type="ellipsoid" size="0.037 0.040 0.030" material="red_ore_mat_b" mass="0.18"/>
+      <geom name="red_ore_1_g2" class="rock_geom" type="box" pos="-0.004 0.003 0.003" euler="0.3 0.55 0.4" size="0.024 0.025 0.022" material="red_ore_mat_a" mass="0.04" contype="0" conaffinity="0"/>
+    </body>
+    <body name="red_ore_2" pos="1.15 -0.47 0.04">
+      <freejoint name="red_ore_2_jnt"/>
+      <geom name="red_ore_2_g1" class="rock_geom" type="ellipsoid" size="0.038 0.035 0.032" material="red_ore_mat_a" mass="0.18"/>
+      <geom name="red_ore_2_g2" class="rock_geom" type="box" pos="0.003 -0.004 0.003" euler="0.5 0.25 0.3" size="0.024 0.024 0.022" material="red_ore_mat_b" mass="0.04" contype="0" conaffinity="0"/>
+    </body>
+    <body name="red_ore_3" pos="1.07 -0.46 0.04">
+      <freejoint name="red_ore_3_jnt"/>
+      <geom name="red_ore_3_g1" class="rock_geom" type="ellipsoid" size="0.036 0.038 0.031" material="red_ore_mat_b" mass="0.18"/>
+      <geom name="red_ore_3_g2" class="rock_geom" type="box" pos="-0.003 -0.003 0.004" euler="0.25 0.45 0.65" size="0.025 0.023 0.022" material="red_ore_mat_a" mass="0.04" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+
+  <!-- Position-controlled hydraulic-style actuators -->
+  <actuator>
+    <position name="act_base_x" joint="base_x" kp="4500" kv="380" ctrlrange="-0.30 0.45" forcerange="-4000 4000"/>
+    <position name="act_turret_yaw" joint="turret_yaw" kp="1400" kv="140" ctrlrange="-2.10 2.10" forcerange="-1400 1400"/>
+    <position name="act_boom_pitch" joint="boom_pitch" kp="2200" kv="200" ctrlrange="-0.35 1.45" forcerange="-2200 2200"/>
+    <position name="act_stick_pitch" joint="stick_pitch" kp="1600" kv="145" ctrlrange="-2.40 0.30" forcerange="-1600 1600"/>
+    <position name="act_bucket_curl" joint="bucket_curl" kp="900" kv="80" ctrlrange="-2.10 2.10" forcerange="-900 900"/>
+  </actuator>
+</mujoco>

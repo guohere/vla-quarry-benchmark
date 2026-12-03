@@ -1,0 +1,26 @@
+# Core simulation & RL environment
+mujoco>=3.2.0
+gymnasium>=0.29.1
+numpy>=1.26.0
+scipy>=1.11.0
+
+# Vision, rendering & video export
+pillow>=10.0.0
+opencv-python-headless>=4.9.0
+imageio>=2.34.0
+imageio-ffmpeg>=0.4.9
+matplotlib>=3.8.0
+
+# Deep Learning & Hugging Face LeRobot (SmolVLA)
+torch>=2.2.0
+torchvision>=0.17.0
+transformers>=4.48.0
+accelerate>=0.34.0
+safetensors>=0.4.3
+huggingface-hub>=0.25.0
+lerobot[smolvla]>=0.3.0
+
+# Testing & utilities
+pytest>=8.0.0
+tqdm>=4.66.0
+pyyaml>=6.0.1
