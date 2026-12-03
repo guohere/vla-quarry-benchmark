@@ -18,7 +18,7 @@ transformers>=4.48.0
 accelerate>=0.34.0
 safetensors>=0.4.3
 huggingface-hub>=0.25.0
-lerobot[smolvla]>=0.3.0
+lerobot[smolvla,dataset]>=0.3.0
 
 # Testing & utilities
 pytest>=8.0.0

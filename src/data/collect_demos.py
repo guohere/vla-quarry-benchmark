@@ -70,10 +70,12 @@ def _import_lerobot_dataset():
         from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
         return LeRobotDataset
-    except ImportError:
-        from lerobot.common.datasets.lerobot_dataset import LeRobotDataset  # type: ignore
+    except ModuleNotFoundError as exc:
+        if exc.name and exc.name.startswith("lerobot"):
+            from lerobot.common.datasets.lerobot_dataset import LeRobotDataset  # type: ignore
 
-        return LeRobotDataset
+            return LeRobotDataset
+        raise
 
 
 def is_lerobot_available() -> bool:

@@ -221,6 +221,51 @@ def _save_checkpoint(
     (ckpt_dir / "quarry_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
 
+def _sync_checkpoint_to_hf(
+    local_dir: Path,
+    hf_repo_id: str,
+    path_in_repo: str,
+    step: int,
+    private: bool = False,
+) -> None:
+    """Upload a checkpoint folder to Hugging Face Hub for crash-resilient persistence."""
+    try:
+        from huggingface_hub import HfApi
+
+        api = HfApi()
+        api.create_repo(repo_id=hf_repo_id, repo_type="model", exist_ok=True, private=private)
+        api.upload_folder(
+            folder_path=str(local_dir),
+            repo_id=hf_repo_id,
+            repo_type="model",
+            path_in_repo=path_in_repo,
+            commit_message=f"Checkpoint {path_in_repo} at step {step}",
+        )
+        print(f"[train_smolvla] Synced checkpoint -> hf://{hf_repo_id}/{path_in_repo}")
+    except Exception as exc:
+        print(f"[WARN] Hugging Face Hub upload failed at step {step} (continuing locally): {exc}")
+
+
+def _download_resume_from_hf(hf_repo_id: str, run_label: str, dest_dir: Path) -> Optional[Path]:
+    """Download a previously synced ``<run_label>/latest`` checkpoint from Hugging Face Hub."""
+    try:
+        from huggingface_hub import snapshot_download
+
+        snapshot_download(
+            repo_id=hf_repo_id,
+            repo_type="model",
+            allow_patterns=[f"{run_label}/latest/*"],
+            local_dir=str(dest_dir),
+        )
+        candidate = dest_dir / run_label / "latest"
+        if (candidate / "training_state.pt").exists():
+            print(f"[train_smolvla] Downloaded resume checkpoint from hf://{hf_repo_id}/{run_label}/latest")
+            return candidate
+    except Exception as exc:
+        print(f"[WARN] Could not download resume checkpoint from hf://{hf_repo_id}: {exc}")
+    return None
+
+
 def _cosine_lr_lambda(step: int, warmup_steps: int, total_steps: int, min_lr_ratio: float = 0.01) -> float:
     if step < warmup_steps:
         return float(step + 1) / float(max(1, warmup_steps))
@@ -280,6 +325,9 @@ def train_smolvla(
     precision: str = "bf16",
     seed: int = 42,
     resume_from_checkpoint: Optional[Path] = None,
+    hf_repo_id: Optional[str] = None,
+    hf_private: bool = False,
+    resume_from_hf: bool = False,
     dry_run: bool = False,
 ) -> Dict[str, Any]:
     """Fine-tune ``lerobot/smolvla_base`` on the quarry dataset with crash-resilient checkpoints."""
@@ -293,6 +341,13 @@ def train_smolvla(
     run_label = run_name or ("smolvla_augmented" if augment_vision else "smolvla_baseline")
     run_dir = Path(output_dir) / "checkpoints" / run_label
     run_dir.mkdir(parents=True, exist_ok=True)
+
+    if resume_from_checkpoint is None and resume_from_hf and hf_repo_id:
+        resume_from_checkpoint = _download_resume_from_hf(
+            hf_repo_id=hf_repo_id,
+            run_label=run_label,
+            dest_dir=Path(output_dir) / "hf_cache",
+        )
 
     # Handle dry-run cleanly on CPU machines without lerobot installed
     try:
@@ -495,6 +550,14 @@ def train_smolvla(
                 postprocessor=postprocessor,
             )
             print(f"[train_smolvla:{run_label}] Saved checkpoint -> {step_dir}")
+            if hf_repo_id:
+                _sync_checkpoint_to_hf(
+                    local_dir=latest_dir,
+                    hf_repo_id=hf_repo_id,
+                    path_in_repo=f"{run_label}/latest",
+                    step=step,
+                    private=hf_private,
+                )
 
     summary = {
         **meta,
@@ -563,6 +626,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Path to a previously saved checkpoint directory to resume training.",
     )
     parser.add_argument(
+        "--hf-repo-id",
+        type=str,
+        default=None,
+        help="Optional Hugging Face Hub model repo (e.g. 'username/vla-quarry-smolvla') to auto-sync checkpoints every --save-every steps.",
+    )
+    parser.add_argument(
+        "--hf-private",
+        action="store_true",
+        help="Create the Hugging Face Hub repo as private when using --hf-repo-id.",
+    )
+    parser.add_argument(
+        "--resume-from-hf",
+        action="store_true",
+        help="Automatically download and resume from <hf-repo-id>/<run-name>/latest if it exists.",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Run a fast 2-step smoke verification (or local schema check without lerobot).",
@@ -590,6 +669,9 @@ def main() -> None:
         precision=args.precision,
         seed=args.seed,
         resume_from_checkpoint=args.resume_from_checkpoint,
+        hf_repo_id=args.hf_repo_id,
+        hf_private=args.hf_private,
+        resume_from_hf=args.resume_from_hf,
         dry_run=args.dry_run,
     )
 
