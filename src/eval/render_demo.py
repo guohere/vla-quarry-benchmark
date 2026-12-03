@@ -687,7 +687,11 @@ def render_before_after_comparison(
         ]
         imageio.mimsave(str(gif_path), gif_frames, fps=max(4, fps // 2), loop=0)
 
-    print(f"[render_demo] Wrote Before/After MP4 -> {mp4_path} ({len(frames)} frames)")
+    print(
+        f"[render_demo] Wrote Before/After MP4 -> {mp4_path} ({len(frames)} frames) | "
+        f"baseline_success={bool(info_l.get('success', False))}, "
+        f"augmented_success={bool(info_r.get('success', False))}"
+    )
     if include_gif:
         print(f"[render_demo] Wrote Before/After GIF -> {gif_path}")
 
@@ -736,6 +740,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--compare-seed", type=int, default=2027)
     parser.add_argument(
+        "--cf-seed",
+        type=int,
+        default=2026,
+        help="Initial scene seed for the 2-part counterfactual prompt-switching demo.",
+    )
+    parser.add_argument(
+        "--dust-seed",
+        type=int,
+        default=2027,
+        help="Initial scene seed for the dust_haze stress-test clip in the HUD reel.",
+    )
+    parser.add_argument(
+        "--n-action-steps",
+        type=int,
+        default=None,
+        help="Optional eval-time override for SmolVLA action chunk horizon (e.g. 10 or 15).",
+    )
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path("./outputs"),
@@ -758,10 +780,16 @@ def main() -> None:
     # Side-by-side Before vs. After comparison mode
     if args.compare_baseline is not None and args.compare_augmented is not None:
         base_runner = SmolVLARunner(
-            args.compare_baseline, name="Baseline SmolVLA", device=args.device
+            args.compare_baseline,
+            name="Baseline SmolVLA",
+            device=args.device,
+            n_action_steps=args.n_action_steps,
         )
         aug_runner = SmolVLARunner(
-            args.compare_augmented, name="SmolVLA + Vision Aug", device=args.device
+            args.compare_augmented,
+            name="SmolVLA + Vision Aug",
+            device=args.device,
+            n_action_steps=args.n_action_steps,
         )
         render_before_after_comparison(
             baseline_runner=base_runner,
@@ -779,9 +807,37 @@ def main() -> None:
     else:
         if args.checkpoint is None:
             raise ValueError("Provide --checkpoint when --policy-type=smolvla.")
-        runner = SmolVLARunner(args.checkpoint, name="SmolVLA", device=args.device)
+        runner = SmolVLARunner(
+            args.checkpoint,
+            name="SmolVLA",
+            device=args.device,
+            n_action_steps=args.n_action_steps,
+        )
 
-    scenarios = [DEFAULT_SCENARIOS[0]] if args.single_episode else list(DEFAULT_SCENARIOS)
+    custom_scenarios = [
+        DemoScenario(
+            title="COUNTERFACTUAL TEST 1/2",
+            subtitle=f"Initial Scene #{args.cf_seed} | Clean RGB",
+            seed=args.cf_seed,
+            prompt=CANONICAL_TASKS[0].prompt,
+            perturb_mode="clean",
+        ),
+        DemoScenario(
+            title="COUNTERFACTUAL TEST 2/2 (SAME SCENE)",
+            subtitle=f"Identical Scene #{args.cf_seed} | Prompt Switched Only",
+            seed=args.cf_seed,
+            prompt=CANONICAL_TASKS[3].prompt,
+            perturb_mode="clean",
+        ),
+        DemoScenario(
+            title="HARSH-ENVIRONMENT STRESS TEST",
+            subtitle=f"Scene #{args.dust_seed} | Synthetic Quarry Dust Haze",
+            seed=args.dust_seed,
+            prompt=CANONICAL_TASKS[2].prompt,
+            perturb_mode="dust_haze",
+        ),
+    ]
+    scenarios = [custom_scenarios[0]] if args.single_episode else custom_scenarios
     render_demo_video(
         runner=runner,
         output_dir=args.output_dir,

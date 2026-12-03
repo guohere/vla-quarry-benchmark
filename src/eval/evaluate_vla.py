@@ -74,6 +74,7 @@ class SmolVLARunner(BasePolicyRunner):
         checkpoint_path: Path | str,
         name: Optional[str] = None,
         device: Optional[str] = None,
+        n_action_steps: Optional[int] = None,
     ) -> None:
         self.checkpoint_path = Path(checkpoint_path)
         self.name = name or self.checkpoint_path.parent.name
@@ -83,6 +84,9 @@ class SmolVLARunner(BasePolicyRunner):
 
         _, SmolVLAPolicy, make_pre_post_processors = _import_smolvla_components()
         self.policy = SmolVLAPolicy.from_pretrained(str(self.checkpoint_path))
+        if n_action_steps is not None and hasattr(self.policy.config, "n_action_steps"):
+            self.policy.config.n_action_steps = int(n_action_steps)
+            print(f"[SmolVLARunner] Overriding n_action_steps -> {self.policy.config.n_action_steps}")
         self.policy.to(self.device)
         self.policy.eval()
 
@@ -707,6 +711,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fast smoke evaluation (4 standard episodes, 2 counterfactual pairs, 4 sweep eps).",
     )
+    parser.add_argument(
+        "--n-action-steps",
+        type=int,
+        default=None,
+        help="Optional eval-time override for SmolVLA action chunk horizon (e.g. 10 or 15 instead of 50).",
+    )
     parser.add_argument("--device", type=str, default=None)
     return parser
 
@@ -731,13 +741,19 @@ def main() -> None:
         if args.baseline_checkpoint is not None:
             runners.append(
                 SmolVLARunner(
-                    args.baseline_checkpoint, name="SmolVLA Baseline", device=args.device
+                    args.baseline_checkpoint,
+                    name="SmolVLA Baseline",
+                    device=args.device,
+                    n_action_steps=args.n_action_steps,
                 )
             )
         if args.augmented_checkpoint is not None:
             runners.append(
                 SmolVLARunner(
-                    args.augmented_checkpoint, name="SmolVLA + Vision Aug", device=args.device
+                    args.augmented_checkpoint,
+                    name="SmolVLA + Vision Aug",
+                    device=args.device,
+                    n_action_steps=args.n_action_steps,
                 )
             )
 

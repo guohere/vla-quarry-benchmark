@@ -126,26 +126,39 @@ python -m src.eval.render_demo \
 
 ## Quantitative Benchmark & Visual-Robustness Ablation
 
-> Paste the auto-generated table from `results/benchmark_table.md` here after running Cell 5 on Colab Pro.
+Evaluated on **NVIDIA L4 (24 GB)** in headless MuJoCo (`MUJOCO_GL=egl`) after fine-tuning `lerobot/smolvla_base` (450M) for `5,000` steps (`batch_size=32`, `bf16`, `n_action_steps=50`) on 160 balanced expert episodes (`31,040` dual-camera frames). Checkpoints & datasets hosted on Hugging Face: [`deepfakehiddenlayer/vla-quarry-smolvla`](https://huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla).
+
+### 1. Overall Performance, Counterfactual Grounding & Real-Time Throughput
 
 | Model | Standard Success (%) | Counterfactual Switch Acc (%) | Mean Latency (ms) | p95 Latency (ms) | Control Loop (Hz) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Scripted Expert (Oracle)** | *Local verified (100%)* | *100.0%* | — | — | — |
-| **SmolVLA Baseline** | *TBD (Colab L4/A100)* | *TBD* | *TBD* | *TBD* | *TBD* |
-| **SmolVLA + Vision Aug** | *TBD (Colab L4/A100)* | *TBD* | *TBD* | *TBD* | *TBD* |
+| **Scripted Expert (Oracle)** | 100.0% *(40/40)* | 100.0% | — | — | — |
+| **SmolVLA Baseline (5k steps)** | 22.5% | 10.0% | 12.54 | 6.16 | **79.8 Hz** |
+| **SmolVLA + Vision Aug (5k steps)** | **50.0%** | **15.0%** | 12.61 | 5.86 | **79.3 Hz** |
 
-| Visual Condition | **SmolVLA Baseline** | **SmolVLA + Vision Aug** | **Delta (Aug - Base)** |
+### 2. Harsh-Environment Visual Robustness Ablation
+
+| Visual Condition | **SmolVLA Baseline** | **SmolVLA + Vision Aug** | **Delta (Aug − Base)** |
 | :--- | :---: | :---: | :---: |
-| `clean` | *TBD* | *TBD* | *TBD* |
-| `dust_haze` | *TBD* | *TBD* | *TBD* |
-| `low_light` | *TBD* | *TBD* | *TBD* |
-| `cam_jitter` | *TBD* | *TBD* | *TBD* |
+| `clean` | 25.0% | **55.0%** | **+30.0 pp** |
+| `dust_haze` | 5.0% | **50.0%** | **+45.0 pp** |
+| `low_light` | 0.0% | **45.0%** | **+45.0 pp** |
+| `cam_jitter` | 0.0% | **35.0%** | **+35.0 pp** |
+
+### 3. Per-Task Generalization Breakdown (Clean, 40 Unseen Layouts)
+
+| Task Instruction | **SmolVLA Baseline** | **SmolVLA + Vision Aug** |
+| :--- | :---: | :---: |
+| `scoop the grey rocks into the left hopper` | 20.0% | **50.0%** |
+| `scoop the grey rocks into the right hopper` | 20.0% | **40.0%** |
+| `move the red ore into the left hopper` | 20.0% | **60.0%** |
+| `move the red ore into the right hopper` | 30.0% | **50.0%** |
 
 ---
 
 ## Engineering Notes: Failure Modes & Fixes
 
-1. **Bucket Heel Contact Preventing Ground-Skimming Scoops:** In the initial MJCF bucket design, the rear wall extended `7 mm` below the bucket floor plate, causing the rear heel to contact the ground plane when pitched slightly upward and lifting the cutting edge `10 cm` above the rocks. Aligning all cheek/rear plates flush with the floor bottom and adding a thin beveled, low-friction (`μ=0.10`) leading blade let the scoop skim `5 mm` above the quarry floor.
-2. **Rock Spill During Lift Transition:** Lifting and retracting simultaneously after entering a pile caused rocks near the front edge to slide out. Introducing a dedicated 12-step `curl_close` phase (curling to `+0.88 rad` near ground height before boom lift) seated rocks cleanly against the rear wall, raising expert success from `90%` to `>95%`.
-3. **SmolVLA Camera Key & Left/Right Viewpoint Alignment:** Pretrained `lerobot/smolvla_base` expects 3 camera streams (`camera1..3`). Mapping `overhead -> camera1`, `cabin -> camera2`, and setting `empty_cameras=1` preserves pretrained visual projections, while placing `overhead_cam` behind the loader ensures `+Y` is visual LEFT in both cameras—matching `SmolVLM`'s pretrained left/right spatial priors.
-4. **Colab Pro Session Resilience:** Training checkpoints save policy weights, pre/post-processors, optimizer, cosine LR scheduler, and step counters every `2,500` steps directly to Google Drive, enabling seamless `--resume-from-checkpoint` recovery.
+1. **Domain Randomization as Regularization (+30 to +45 pp across all conditions):** Clean-trained `SmolVLA Baseline` severely overfit to synthetic MuJoCo textures and lighting, collapsing to `5.0%` under `dust_haze` and `0.0%` under `low_light` / `cam_jitter`. Injecting quarry dust haze, low-light/glare shifts, Gaussian blur, and cab vibration during training (`--augment-vision`) not only rescued harsh-environment accuracy (`+35` to `+45 pp`) but **more than doubled clean unseen-layout success (`22.5% → 50.0%`)** by forcing `SmolVLM` to ground on semantic object geometry and color rather than pixel statistics.
+2. **Action-Chunking Latency & Replanning Horizon (`79.3 Hz`, `p95 < mean`):** Because SmolVLA predicts 50-step flow-matching action chunks, 49/50 control ticks pop from the cached queue (~`5.8 ms`) while 1/50 runs the full VLM + flow-matching pass (~`350 ms`), explaining why `p95 = 5.86 ms < mean = 12.61 ms` (`79.3 Hz` effective throughput). However, executing 50 steps (`5.0 s`) open-loop limits mid-scoop visual correction; both `evaluate_vla.py` and `render_demo.py` expose `--n-action-steps` (e.g., `10–15`) to trade control Hz for tighter closed-loop replanning without retraining.
+3. **Bucket Heel Contact & Rock Retention in MuJoCo:** In the initial MJCF bucket design, the rear wall extended `7 mm` below the floor plate, causing ground-heel contact that lifted the cutting lip `10 cm` above the rocks. Aligning all cheek plates flush with the floor, adding a beveled low-friction (`μ=0.10`) cutting blade, and introducing a dedicated 12-step ground-level `curl_close` phase raised scripted expert accuracy from `90%` to **`100.0%` (40/40, 2.00 rocks/scoop, 0 contamination)**.
+4. **SmolVLA 3-Camera Alignment & Preprocessor Pipeline:** Pretrained `lerobot/smolvla_base` expects `camera1..3`. Mapping `overhead -> camera1`, `cabin -> camera2`, and setting `empty_cameras=1` preserves pretrained projections, while placing `overhead_cam` behind the loader keeps `+Y` as visual LEFT in both cameras. Checkpoints save `PolicyProcessorPipeline` JSONs alongside weights and auto-sync to Hugging Face Hub (`--hf-repo-id`, `--resume-from-hf`) every `2,500` steps for crash-resilient Colab runs.
