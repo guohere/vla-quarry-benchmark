@@ -231,8 +231,13 @@ def run_episode(
     perturb_mode: str = "clean",
     max_steps: Optional[int] = None,
     early_stop_on_expert: bool = True,
+    success_hold_steps: int = 10,
 ) -> Dict[str, Any]:
-    """Execute one closed-loop episode and return outcome + inference timing stats."""
+    """Execute one closed-loop episode and return outcome + inference timing stats.
+
+    Terminates early once ``info['success']`` holds continuously for
+    ``success_hold_steps`` steps (default 10 = 1.0 s settled rest in hopper).
+    """
     obs, _ = env.reset(
         seed=seed,
         options={"task": task_prompt, "perturb_mode": perturb_mode},
@@ -242,12 +247,15 @@ def run_episode(
     latencies_ms: List[float] = []
     limit = max_steps or env.max_steps
     info: Dict[str, Any] = {}
+    consec_success = 0
 
     for _ in range(limit):
         action, lat_ms = runner.predict(obs)
         latencies_ms.append(lat_ms)
         obs, _, _, truncated, info = env.step(action)
-        if truncated or (early_stop_on_expert and runner.is_finished()):
+        consec_success = consec_success + 1 if info.get("success", False) else 0
+        settled_success = success_hold_steps > 0 and consec_success >= success_hold_steps
+        if truncated or settled_success or (early_stop_on_expert and runner.is_finished()):
             break
 
     return {
@@ -298,12 +306,15 @@ def evaluate_standard_generalization(
     mean_ms = float(np.mean(all_latencies)) if all_latencies else 0.0
     p95_ms = float(np.percentile(all_latencies, 95)) if all_latencies else 0.0
     hz = 1000.0 / max(mean_ms, 1e-6)
+    success_steps = [e["steps"] for e in episodes if e["success"]]
+    mean_steps_to_success = float(np.mean(success_steps)) if success_steps else 0.0
 
     return {
         "perturb_mode": perturb_mode,
         "num_episodes": num_episodes,
         "success_rate": overall_sr,
         "zero_contamination_rate": zero_contam,
+        "mean_steps_to_success": mean_steps_to_success,
         "per_task_success_rate": {
             prompt: (float(np.mean(vals)) if vals else 0.0) for prompt, vals in per_task.items()
         },
@@ -639,7 +650,8 @@ def run_full_benchmark(
         )
         print(
             f"  Standard Generalization: {std_res['success_rate']:.1%} "
-            f"(mean={std_res['latency_mean_ms']:.2f} ms, p95={std_res['latency_p95_ms']:.2f} ms, "
+            f"(mean_steps={std_res['mean_steps_to_success']:.1f}, "
+            f"mean={std_res['latency_mean_ms']:.2f} ms, p95={std_res['latency_p95_ms']:.2f} ms, "
             f"{std_res['throughput_hz']:.1f} Hz)"
         )
 

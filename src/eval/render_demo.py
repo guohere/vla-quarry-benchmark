@@ -341,6 +341,7 @@ def render_demo_video(
     fps: int = 10,
     include_gif: bool = True,
     filename_stem: str = "quarry_vla_demo",
+    success_hold_steps: int = 10,
 ) -> dict:
     """Roll out scenarios and export split-screen MP4 + preview GIF."""
     scenarios = scenarios if scenarios is not None else list(DEFAULT_SCENARIOS)
@@ -349,7 +350,7 @@ def render_demo_video(
     mp4_path = out_dir / f"{filename_stem}.mp4"
     gif_path = out_dir / f"{filename_stem}.gif"
 
-    env = QuarryLoaderEnv(control_hz=fps, max_steps=250, render_cameras=True)
+    env = QuarryLoaderEnv(control_hz=fps, max_steps=220, render_cameras=True)
     all_frames: List[np.ndarray] = []
     outcomes: List[dict] = []
 
@@ -367,10 +368,13 @@ def render_demo_video(
             runner.reset(env, seed=sc.seed)
 
             last_action = np.zeros(5, dtype=np.float32)
+            consec_success = 0
             for step_i in range(env.max_steps):
                 action, lat_ms = runner.predict(obs)
                 last_action = action
                 obs, _, _, truncated, info = env.step(action)
+                consec_success = consec_success + 1 if info.get("success", False) else 0
+                settled = success_hold_steps > 0 and consec_success >= success_hold_steps
 
                 frame = _compose_hud_frame(
                     overhead_rgb=obs["observation.images.overhead"],
@@ -385,7 +389,7 @@ def render_demo_video(
                 )
                 all_frames.append(frame)
 
-                if truncated or runner.is_finished():
+                if truncated or settled or runner.is_finished():
                     # Hold final outcome frame for 1.0s
                     for _ in range(fps):
                         all_frames.append(frame)
@@ -613,6 +617,8 @@ def render_before_after_comparison(
     fps: int = 10,
     include_gif: bool = True,
     filename_stem: str = "before_after_dust_haze",
+    max_steps: int = 220,
+    success_hold_steps: int = 10,
 ) -> dict:
     """Roll out Baseline vs. Augmented policies simultaneously on the exact same scene."""
     out_dir = Path(output_dir) / "media"
@@ -620,8 +626,8 @@ def render_before_after_comparison(
     mp4_path = out_dir / f"{filename_stem}.mp4"
     gif_path = out_dir / f"{filename_stem}.gif"
 
-    env_left = QuarryLoaderEnv(control_hz=fps, max_steps=250, render_cameras=True)
-    env_right = QuarryLoaderEnv(control_hz=fps, max_steps=250, render_cameras=True)
+    env_left = QuarryLoaderEnv(control_hz=fps, max_steps=max_steps, render_cameras=True)
+    env_right = QuarryLoaderEnv(control_hz=fps, max_steps=max_steps, render_cameras=True)
     frames: List[np.ndarray] = []
 
     try:
@@ -635,6 +641,7 @@ def render_before_after_comparison(
         augmented_runner.reset(env_right, seed=seed)
 
         done_l, done_r = False, False
+        consec_l, consec_r = 0, 0
         left_label = f"BEFORE: {baseline_runner.name}"
         right_label = f"AFTER: {augmented_runner.name}"
 
@@ -642,12 +649,16 @@ def render_before_after_comparison(
             if not done_l:
                 act_l, _ = baseline_runner.predict(obs_l)
                 obs_l, _, _, trunc_l, info_l = env_left.step(act_l)
-                done_l = bool(trunc_l or baseline_runner.is_finished())
+                consec_l = consec_l + 1 if info_l.get("success", False) else 0
+                settled_l = success_hold_steps > 0 and consec_l >= success_hold_steps
+                done_l = bool(trunc_l or settled_l or baseline_runner.is_finished())
 
             if not done_r:
                 act_r, _ = augmented_runner.predict(obs_r)
                 obs_r, _, _, trunc_r, info_r = env_right.step(act_r)
-                done_r = bool(trunc_r or augmented_runner.is_finished())
+                consec_r = consec_r + 1 if info_r.get("success", False) else 0
+                settled_r = success_hold_steps > 0 and consec_r >= success_hold_steps
+                done_r = bool(trunc_r or settled_r or augmented_runner.is_finished())
 
             frame = _compose_comparison_frame(
                 left_obs=obs_l,
