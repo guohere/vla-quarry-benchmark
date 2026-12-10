@@ -123,13 +123,13 @@ def train_single_mode(
     use_amp = device.type == "cuda"
     amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
 
-    # Both fusion modes receive identical modality dropout for a 100% fair comparison!
+    # Feature-level modality dropout inside QuarryBEVFusionNet (keeps encoder BatchNorms clean!)
     drop_p = modality_dropout if mode in ("naive_fusion", "gated_fusion") else 0.0
     train_ds = QuarryPerceptionDataset(
         dataset_dir=dataset_dir,
         split="train",
         weather_mode="mixed",
-        modality_dropout_prob=drop_p,
+        modality_dropout_prob=0.0,
         seed=seed,
         ego_camera_only=ego_camera_only,
     )
@@ -147,7 +147,9 @@ def train_single_mode(
     if manifest["counts"].get(val_split, 0) == 0:
         val_split = "train"
 
-    model = QuarryBEVFusionNet(mode=mode, ego_camera_only=ego_camera_only).to(device)
+    model = QuarryBEVFusionNet(
+        mode=mode, ego_camera_only=ego_camera_only, modality_dropout=drop_p
+    ).to(device)
     criterion = MultitaskBEVLoss().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))

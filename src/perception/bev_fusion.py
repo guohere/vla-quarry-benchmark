@@ -311,6 +311,7 @@ class QuarryBEVFusionNet(nn.Module):
         num_det_classes: int = NUM_DETECTION_CLASSES,
         n_cam_z_planes: int = 8,
         ego_camera_only: bool = True,
+        modality_dropout: float = 0.0,
     ) -> None:
         super().__init__()
         if mode not in FUSION_MODES:
@@ -321,6 +322,7 @@ class QuarryBEVFusionNet(nn.Module):
         self.num_occ_classes = num_occ_classes
         self.num_det_classes = num_det_classes
         self.ego_camera_only = bool(ego_camera_only)
+        self.modality_dropout = float(modality_dropout)
 
         self.use_camera = mode in ("camera_only", "naive_fusion", "gated_fusion")
         self.use_lidar = mode in ("lidar_only", "naive_fusion", "gated_fusion")
@@ -397,6 +399,19 @@ class QuarryBEVFusionNet(nn.Module):
             )
             f_lidar = self.lidar_encoder(lidar_bev)
             f_radar = self.radar_encoder(radar_bev)
+
+            # Feature-level per-sample modality dropout (runs AFTER encoder BatchNorms,
+            # only during training -> zero BN stat contamination & 100% static ONNX graph!)
+            if self.training and self.modality_dropout > 0.0:
+                drop_event = torch.rand(b, device=device) < self.modality_dropout
+                drop_mod = torch.randint(0, 3, (b,), device=device)
+                m_cam = (~(drop_event & (drop_mod == 0))).to(dtype).view(b, 1, 1, 1)
+                m_lid = (~(drop_event & (drop_mod == 1))).to(dtype).view(b, 1, 1, 1)
+                m_rad = (~(drop_event & (drop_mod == 2))).to(dtype).view(b, 1, 1, 1)
+                f_cam = f_cam * m_cam
+                f_lidar = f_lidar * m_lid
+                f_radar = f_radar * m_rad
+
             if self.mode == "naive_fusion":
                 f_bev_in = self.naive_fuse(torch.cat([f_cam, f_lidar, f_radar], dim=1))
                 rel = torch.full((b, 3, h, w), 1.0 / 3.0, device=device, dtype=dtype)

@@ -168,8 +168,9 @@ def apply_visual_perturbation(
     if mode == "low_light":
         return _apply_low_light(image, rng, severity=severity)
     if mode == "dust_low_light":
-        dark = _apply_low_light(image, rng, severity=min(1.25, severity * 1.1))
-        return _apply_dense_dust(dark, rng, severity=severity * 0.92)
+        # Apply dust veil first, then night-shift darkening so dust clouds are dark (not sunny tan!)
+        dusty = _apply_dense_dust(image, rng, severity=severity * 0.95)
+        return _apply_low_light(dusty, rng, severity=min(1.20, severity * 1.05))
     if mode == "cam_jitter":
         return _apply_cam_jitter(image, rng, severity=severity)
     return image

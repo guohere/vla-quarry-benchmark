@@ -200,3 +200,28 @@ def test_centernet_focal_loss_amp_stability() -> None:
         assert torch.isfinite(loss).all(), f"Non-finite focal loss for {dtype}"
         assert hm_logits.grad is not None and torch.isfinite(hm_logits.grad).all()
 
+
+def test_feature_level_modality_dropout_and_dark_night_dust() -> None:
+    """Verify feature-level dropout runs only in train mode and dust_low_light is actually dark."""
+    from src.env.perturbations import apply_visual_perturbation
+
+    bright = np.full((64, 64, 3), 180, dtype=np.uint8)
+    night_dust = apply_visual_perturbation(bright, mode="dust_low_light", rng=np.random.default_rng(1))
+    assert float(night_dust.mean()) < 65.0, f"dust_low_light should be dark, got mean={night_dust.mean():.1f}"
+
+    model = QuarryBEVFusionNet(mode="gated_fusion", ego_camera_only=True, modality_dropout=1.0)
+    inputs = make_dummy_inputs(torch.device("cpu"), torch.float32)
+
+    # Eval mode must be deterministic (dropout disabled)
+    model.eval()
+    with torch.no_grad():
+        out1 = model(*inputs)[0]
+        out2 = model(*inputs)[0]
+    torch.testing.assert_close(out1, out2)
+
+    # Train mode runs cleanly with per-sample feature dropout
+    model.train()
+    occ_l, _, _, rel = model(*inputs)
+    assert torch.isfinite(occ_l).all() and torch.isfinite(rel).all()
+
+
