@@ -186,6 +186,9 @@ def train_single_mode(
                 occ_logits, hm_logits, box_reg, occ_gt, hm_gt, reg_gt, reg_mask
             )
             loss = loss_dict["loss"]
+            drop_gate_loss = getattr(model, "_last_drop_gate_loss", None)
+            if drop_gate_loss is not None:
+                loss = loss + 0.25 * drop_gate_loss
 
             if scaler.is_enabled():
                 scaler.scale(loss).backward()

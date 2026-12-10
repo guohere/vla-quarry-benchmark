@@ -200,9 +200,11 @@ class ReliabilityGatedFusion(nn.Module):
 
     1. **Radar-Guided LiDAR Denoising:** Uses 4D Radar BEV context to modulate/suppress
        mid-air LiDAR dust backscatter clutter while preserving real solid geometry.
-    2. **Spatial Cross-Modal Reliability Gating:** Predicts per-cell normalized weights
-       ``(w_cam, w_lidar, w_radar)`` via softmax over modality logits derived from both
-       local BEV features and global scene-level summary context (detecting darkness/haze).
+    2. **Independent Sigmoid Cross-Modal Reliability Gating:** Predicts per-cell independent
+       sensor gates ``g = sigmoid(spatial_logits + global_logits)`` in ``(0, 1)^3`` using both
+       BEV features AND pre-BatchNorm raw camera exposure/contrast statistics ``(mean, std)``
+       so darkness and flat dust haze are directly observable before encoder BN normalizes them.
+       Returns normalized simplex weights ``weights = g / sum(g)`` in ``(B, 3, 64, 64)``.
     """
 
     def __init__(self, bev_ch: int = 64) -> None:
@@ -213,10 +215,9 @@ class ReliabilityGatedFusion(nn.Module):
             nn.Conv2d(bev_ch, bev_ch, kernel_size=1),
             nn.Sigmoid(),
         )
-        # Global context branch (detects scene-wide darkness / dust storm severity)
+        # Global context branch: pooled BEV features (3 * bev_ch) + pre-BN camera stats (6-D)
         self.global_ctx = nn.Sequential(
-            nn.AdaptiveAvgPool2d(1),
-            nn.Conv2d(bev_ch * 3, bev_ch, kernel_size=1),
+            nn.Conv2d(bev_ch * 3 + 6, bev_ch, kernel_size=1),
             nn.SiLU(inplace=True),
             nn.Conv2d(bev_ch, 3, kernel_size=1),
         )
@@ -225,8 +226,7 @@ class ReliabilityGatedFusion(nn.Module):
             ConvBNAct(bev_ch * 3, bev_ch, kernel_size=3, padding=1),
             nn.Conv2d(bev_ch, 3, kernel_size=1),
         )
-        # Reliability-modulated concatenation (strict superset of naive_fusion:
-        # at uniform weights [1/3, 1/3, 1/3], 3*w = 1.0 preserves full channel capacity!)
+        # Reliability-modulated concatenation (strict superset of naive_fusion)
         self.refine = nn.Sequential(
             ConvBNAct(bev_ch * 3, bev_ch, kernel_size=1, padding=0),
             ResBlock2D(bev_ch),
@@ -237,31 +237,30 @@ class ReliabilityGatedFusion(nn.Module):
         f_cam: torch.Tensor,
         f_lidar: torch.Tensor,
         f_radar: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        cam_stats: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         # Step 1: Radar-guided LiDAR dust denoising (0.15 floor lets radar suppress dust clutter)
         denoise_mask = self.lidar_denoise(torch.cat([f_lidar, f_radar], dim=1))
         f_lidar_clean = f_lidar * (0.15 + 0.85 * denoise_mask)
 
-        # Step 2: Joint global + spatial cross-modal reliability gating
+        # Step 2: Independent sigmoid gating (dropping LiDAR in dust no longer forces Cam UP!)
         cat_all = torch.cat([f_cam, f_lidar_clean, f_radar], dim=1)
-        logits = self.spatial_gate(cat_all) + self.global_ctx(cat_all)  # (B, 3, H, W)
-        weights = F.softmax(logits, dim=1)  # (B, 3, H, W)
+        pooled = F.adaptive_avg_pool2d(cat_all, 1)  # (B, 3*bev_ch, 1, 1)
+        g_logits = self.spatial_gate(cat_all) + self.global_ctx(torch.cat([pooled, cam_stats], dim=1))
+        gates = torch.sigmoid(g_logits)  # (B, 3, H, W) independent in (0, 1)
 
-        w_cam = weights[:, 0:1]
-        w_lidar = weights[:, 1:2]
-        w_radar = weights[:, 2:3]
+        g_cam = gates[:, 0:1]
+        g_lidar = gates[:, 1:2]
+        g_radar = gates[:, 2:3]
 
-        # Scale by 3.0 so equal trust (1/3) acts as unit gain while degraded sensors are suppressed
         gated_cat = torch.cat(
-            [
-                f_cam * (3.0 * w_cam),
-                f_lidar_clean * (3.0 * w_lidar),
-                f_radar * (3.0 * w_radar),
-            ],
+            [f_cam * g_cam, f_lidar_clean * g_lidar, f_radar * g_radar],
             dim=1,
         )
         fused = self.refine(gated_cat)
-        return fused, weights
+        # Normalized simplex weights for interpretable modality-share reporting
+        weights = gates / (gates.sum(dim=1, keepdim=True) + 1e-6)
+        return fused, weights, gates
 
 
 class BEVFPNBackbone(nn.Module):
@@ -400,23 +399,42 @@ class QuarryBEVFusionNet(nn.Module):
             f_lidar = self.lidar_encoder(lidar_bev)
             f_radar = self.radar_encoder(radar_bev)
 
+            # Pre-BatchNorm raw camera exposure & contrast summary (B, 6, 1, 1) — static ONNX ops
+            cam_mean = cabin_rgb.mean(dim=(2, 3), keepdim=True)
+            cam_std = torch.sqrt(
+                ((cabin_rgb - cam_mean) ** 2).mean(dim=(2, 3), keepdim=True) + 1e-5
+            )
+            cam_stats = torch.cat([cam_mean, cam_std], dim=1).to(dtype)
+
             # Feature-level per-sample modality dropout (runs AFTER encoder BatchNorms,
             # only during training -> zero BN stat contamination & 100% static ONNX graph!)
+            drop_mask_3: Optional[torch.Tensor] = None
             if self.training and self.modality_dropout > 0.0:
                 drop_event = torch.rand(b, device=device) < self.modality_dropout
                 drop_mod = torch.randint(0, 3, (b,), device=device)
-                m_cam = (~(drop_event & (drop_mod == 0))).to(dtype).view(b, 1, 1, 1)
-                m_lid = (~(drop_event & (drop_mod == 1))).to(dtype).view(b, 1, 1, 1)
-                m_rad = (~(drop_event & (drop_mod == 2))).to(dtype).view(b, 1, 1, 1)
+                is_cam_drop = drop_event & (drop_mod == 0)
+                is_lid_drop = drop_event & (drop_mod == 1)
+                is_rad_drop = drop_event & (drop_mod == 2)
+                m_cam = (~is_cam_drop).to(dtype).view(b, 1, 1, 1)
+                m_lid = (~is_lid_drop).to(dtype).view(b, 1, 1, 1)
+                m_rad = (~is_rad_drop).to(dtype).view(b, 1, 1, 1)
                 f_cam = f_cam * m_cam
                 f_lidar = f_lidar * m_lid
                 f_radar = f_radar * m_rad
+                cam_stats = cam_stats * m_cam
+                drop_mask_3 = torch.stack([is_cam_drop, is_lid_drop, is_rad_drop], dim=1)  # (B, 3)
 
+            self._last_drop_gate_loss: Optional[torch.Tensor] = None
             if self.mode == "naive_fusion":
                 f_bev_in = self.naive_fuse(torch.cat([f_cam, f_lidar, f_radar], dim=1))
                 rel = torch.full((b, 3, h, w), 1.0 / 3.0, device=device, dtype=dtype)
             else:
-                f_bev_in, rel = self.gated_fuse(f_cam, f_lidar, f_radar)
+                f_bev_in, rel, raw_gates = self.gated_fuse(f_cam, f_lidar, f_radar, cam_stats)
+                # Self-supervised dropout gate loss (zero weather labels!):
+                # when sensor m is dropped, teach the gate to shut g_m -> 0
+                if drop_mask_3 is not None and bool(drop_mask_3.any()):
+                    mean_g = raw_gates.float().mean(dim=(2, 3))  # (B, 3)
+                    self._last_drop_gate_loss = mean_g[drop_mask_3].mean()
 
         bev_feat = self.backbone(f_bev_in)
 
