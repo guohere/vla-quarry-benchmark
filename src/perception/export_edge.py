@@ -198,7 +198,7 @@ def benchmark_tensorrt_native(
 
     config = builder.create_builder_config()
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 1 << 30)  # 1 GiB
-    if fp16 and builder.platform_has_fast_fp16:
+    if fp16 and getattr(builder, "platform_has_fast_fp16", True) and hasattr(trt.BuilderFlag, "FP16"):
         config.set_flag(trt.BuilderFlag.FP16)
 
     serialized = builder.build_serialized_network(network, config)
