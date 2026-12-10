@@ -128,7 +128,8 @@ class BEVPerceptionWrapper:
             if checkpoint_path is not None and Path(checkpoint_path).exists():
                 ckpt = torch.load(checkpoint_path, map_location=self.device, weights_only=True)
                 mode = str(ckpt.get("mode", mode))
-                self.ego_camera_only = bool(ckpt.get("ego_camera_only", True))
+                # Legacy checkpoints saved before ego_camera_only existed used dual cameras (False)
+                self.ego_camera_only = bool(ckpt.get("ego_camera_only", False))
                 self.model = QuarryBEVFusionNet(mode=mode).to(self.device).eval()
                 self.model.load_state_dict(ckpt["model_state_dict"])
             else:
@@ -567,8 +568,14 @@ def evaluate_bev_vla_closed_loop(
 
     try:
         for weather in EVAL_WEATHER_CONDITIONS:
-            # 1) Evaluate 3D-Fused BEV-SmolVLA
+            # 1) Evaluate 3D-Fused BEV-SmolVLA (disable redundant env._get_obs renders; suite renders once)
+            env.render_cameras = False
             bev_wins, bev_steps, perc_lats, vla_lats = 0, [], [], []
+            print(
+                f"[bev_vla_eval] Evaluating 3D-Fused BEV-SmolVLA on '{weather}' "
+                f"({episodes_per_weather} eps)...",
+                flush=True,
+            )
             for i in range(episodes_per_weather):
                 ep_seed = seed + i * 29
                 task_id = i % len(CANONICAL_TASKS)
@@ -596,6 +603,11 @@ def evaluate_bev_vla_closed_loop(
                         break
                 if won:
                     bev_wins += 1
+                print(
+                    f"  [BEV-SmolVLA | {weather}] ep {i + 1}/{episodes_per_weather} "
+                    f"-> {'WIN' if won else 'FAIL'} (running={bev_wins}/{i + 1})",
+                    flush=True,
+                )
 
             mean_p = float(np.mean(perc_lats))
             mean_v = float(np.mean(vla_lats))
@@ -610,7 +622,13 @@ def evaluate_bev_vla_closed_loop(
 
             # 2) Evaluate RGB-Only SmolVLA on the EXACT same seeds & tasks
             if rgb_runner is not None:
+                env.render_cameras = True
                 rgb_wins, rgb_lats = 0, []
+                print(
+                    f"[bev_vla_eval] Evaluating RGB-Only SmolVLA on '{weather}' "
+                    f"({episodes_per_weather} eps)...",
+                    flush=True,
+                )
                 for i in range(episodes_per_weather):
                     ep_seed = seed + i * 29
                     task_id = i % len(CANONICAL_TASKS)
@@ -632,6 +650,11 @@ def evaluate_bev_vla_closed_loop(
                             break
                     if won:
                         rgb_wins += 1
+                    print(
+                        f"  [RGB-SmolVLA | {weather}] ep {i + 1}/{episodes_per_weather} "
+                        f"-> {'WIN' if won else 'FAIL'} (running={rgb_wins}/{i + 1})",
+                        flush=True,
+                    )
                 mean_r = float(np.mean(rgb_lats))
                 results["rgb_smolvla"][weather] = {
                     "success_rate": 100.0 * rgb_wins / max(1, episodes_per_weather),

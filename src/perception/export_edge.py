@@ -185,7 +185,13 @@ def benchmark_tensorrt_native(
 
     logger = trt.Logger(trt.Logger.WARNING)
     builder = trt.Builder(logger)
-    network = builder.create_network(1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH))
+    # TensorRT 10+ removed EXPLICIT_BATCH (explicit batch is always enabled via flags=0)
+    net_flags = (
+        1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH)
+        if hasattr(trt.NetworkDefinitionCreationFlag, "EXPLICIT_BATCH")
+        else 0
+    )
+    network = builder.create_network(net_flags)
     parser = trt.OnnxParser(network, logger)
     if not parser.parse(onnx_path.read_bytes()):
         return None
