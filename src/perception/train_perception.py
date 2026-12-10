@@ -59,6 +59,7 @@ def evaluate_mode_on_weather(
     num_workers: int = 0,
     device: Optional[torch.device] = None,
     max_batches: Optional[int] = None,
+    ego_camera_only: bool = True,
 ) -> Dict[str, Any]:
     """Evaluate a trained BEV model on a single weather regime."""
     dev = device or next(model.parameters()).device
@@ -69,6 +70,7 @@ def evaluate_mode_on_weather(
         weather_mode=weather_mode,
         modality_dropout_prob=0.0,
         seed=777,
+        ego_camera_only=ego_camera_only,
     )
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, num_workers=num_workers)
     acc = PerceptionMetricsAccumulator()
@@ -112,6 +114,7 @@ def train_single_mode(
     num_workers: int = 2,
     seed: int = 42,
     max_steps_per_epoch: Optional[int] = None,
+    ego_camera_only: bool = True,
 ) -> Tuple[Path, Dict[str, Any]]:
     """Train one modality configuration and save the best checkpoint + history."""
     torch.manual_seed(seed)
@@ -128,6 +131,7 @@ def train_single_mode(
         weather_mode="mixed",
         modality_dropout_prob=drop_p,
         seed=seed,
+        ego_camera_only=ego_camera_only,
     )
     train_loader = DataLoader(
         train_ds,
@@ -176,10 +180,10 @@ def train_single_mode(
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 occ_logits, hm_logits, box_reg, _ = model(*inputs)
-                loss_dict = criterion(
-                    occ_logits, hm_logits, box_reg, occ_gt, hm_gt, reg_gt, reg_mask
-                )
-                loss = loss_dict["loss"]
+            loss_dict = criterion(
+                occ_logits, hm_logits, box_reg, occ_gt, hm_gt, reg_gt, reg_mask
+            )
+            loss = loss_dict["loss"]
 
             if scaler.is_enabled():
                 scaler.scale(loss).backward()
@@ -210,6 +214,7 @@ def train_single_mode(
                 batch_size=batch_size,
                 device=device,
                 max_batches=max_steps_per_epoch,
+                ego_camera_only=ego_camera_only,
             )
             val_dust = evaluate_mode_on_weather(
                 model,
@@ -219,6 +224,7 @@ def train_single_mode(
                 batch_size=batch_size,
                 device=device,
                 max_batches=max_steps_per_epoch,
+                ego_camera_only=ego_camera_only,
             )
             val_fg = 0.5 * (val_clean["occ_miou_fg"] + val_dust["occ_miou_fg"])
             if val_fg >= best_score:
@@ -226,6 +232,7 @@ def train_single_mode(
                 torch.save(
                     {
                         "mode": mode,
+                        "ego_camera_only": ego_camera_only,
                         "model_state_dict": model.state_dict(),
                         "epoch": epoch,
                         "val_fg_miou": val_fg,
@@ -244,6 +251,7 @@ def train_single_mode(
         torch.save(
             {
                 "mode": mode,
+                "ego_camera_only": ego_camera_only,
                 "model_state_dict": model.state_dict(),
                 "epoch": epochs,
                 "val_fg_miou": best_score,
@@ -390,9 +398,15 @@ def main() -> None:
     parser.add_argument("--modality-dropout", type=float, default=0.15)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--dual-camera",
+        action="store_true",
+        help="Include external overhead camera alongside ego cabin_cam (default: ego cabin_cam only).",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Fast 1-epoch, 2-step smoke check.")
     args = parser.parse_args()
 
+    ego_only = not args.dual_camera
     epochs = 1 if args.dry_run else args.epochs
     max_steps = 2 if args.dry_run else None
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -413,6 +427,7 @@ def main() -> None:
             num_workers=args.num_workers,
             seed=args.seed,
             max_steps_per_epoch=max_steps,
+            ego_camera_only=ego_only,
         )
         # Reload best checkpoint and run full 4-weather test evaluation
         model = QuarryBEVFusionNet(mode=mode).to(device)
@@ -429,6 +444,7 @@ def main() -> None:
                 batch_size=args.batch_size,
                 device=device,
                 max_batches=max_steps,
+                ego_camera_only=ego_only,
             )
         all_results[mode] = mode_eval
 

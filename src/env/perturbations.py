@@ -64,25 +64,25 @@ def _apply_low_light(
     rng: np.random.Generator,
     severity: float = 1.0,
 ) -> np.ndarray:
-    """Simulate dusk/overcast low-light conditions with gamma drop, sensor noise, and mild glare."""
+    """Simulate unlit night-shift quarry lighting with non-invertible exposure clipping & ISO noise."""
     img = image.astype(np.float32) / 255.0
 
-    # Gamma darkening + exposure reduction
-    gamma = 1.0 + 0.95 * severity
-    gain = max(0.35, 1.0 - 0.35 * severity)
+    # Severe night-shift underexposure + gamma crush so dark regions quantize into noise floor
+    gamma = 1.0 + 1.60 * severity
+    gain = max(0.08, 1.0 - 0.86 * severity)
     dark = np.power(np.clip(img, 0.0, 1.0), gamma) * gain
 
-    # Optional subtle localized sun/work-light glare veil in upper third
+    # Optional harsh localized cab work-light glare spot in upper third
     h, w, _ = img.shape
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     gx = rng.uniform(0.15, 0.85) * w
     gy = rng.uniform(0.05, 0.30) * h
-    dist2 = ((xx - gx) ** 2 + (yy - gy) ** 2) / ((0.32 * w) ** 2)
-    glare = (0.14 * severity) * np.exp(-dist2)[..., None]
+    dist2 = ((xx - gx) ** 2 + (yy - gy) ** 2) / ((0.28 * w) ** 2)
+    glare = (0.18 * severity) * np.exp(-dist2)[..., None]
     glare_color = np.array([1.0, 0.94, 0.82], dtype=np.float32)[None, None, :]
 
-    # ISO sensor shot/read noise
-    noise = rng.normal(0.0, 0.032 * severity, size=img.shape).astype(np.float32)
+    # Strong ISO sensor read/shot noise (destroys low-level SNR irreversibly after uint8 clip)
+    noise = rng.normal(0.0, 0.058 * severity, size=img.shape).astype(np.float32)
     out = np.clip(dark + glare * glare_color + noise, 0.0, 1.0)
     return (out * 255.0).astype(np.uint8)
 
@@ -118,24 +118,33 @@ def _apply_dense_dust(
     rng: np.random.Generator,
     severity: float = 1.0,
 ) -> np.ndarray:
-    """Simulate a dense quarry dust plume / storm that severely obscures passive RGB vision."""
+    """Simulate a blinding quarry dust storm with non-invertible Mie scattering & opaque plumes."""
     img = image.astype(np.float32)
     h, w, _ = img.shape
 
-    ksize = 7 if severity < 0.8 else 9
-    blurred = cv2.GaussianBlur(img, (ksize, ksize), sigmaX=2.2 * severity)
+    ksize = 11 if severity < 0.8 else 15
+    blurred = cv2.GaussianBlur(img, (ksize, ksize), sigmaX=4.5 * severity)
 
-    coarse = rng.normal(loc=0.78, scale=0.16, size=(max(4, h // 12), max(4, w // 12))).astype(
+    coarse = rng.normal(loc=0.95, scale=0.10, size=(max(4, h // 10), max(4, w // 10))).astype(
         np.float32
     )
     coarse = cv2.resize(coarse, (w, h), interpolation=cv2.INTER_CUBIC)
-    fine = rng.normal(loc=0.0, scale=0.09, size=(h, w)).astype(np.float32)
-    vertical_grad = np.linspace(0.82, 1.18, h, dtype=np.float32)[:, None]
-    alpha = np.clip((coarse + fine) * vertical_grad * 0.86 * severity, 0.45, 0.93)[..., None]
+    fine = rng.normal(loc=0.0, scale=0.07, size=(h, w)).astype(np.float32)
+    vertical_grad = np.linspace(0.92, 1.12, h, dtype=np.float32)[:, None]
+    # Dense plumes saturate alpha -> 1.0 so BatchNorm cannot linearly invert the veil
+    alpha = np.clip((coarse + fine) * vertical_grad * 0.98 * severity, 0.84, 0.998)[..., None]
 
-    dust_rgb = np.array([192.0, 170.0, 138.0], dtype=np.float32)[None, None, :]
+    # Slightly randomized tan quarry dust color per frame
+    dust_rgb = np.array(
+        [
+            rng.uniform(182.0, 204.0),
+            rng.uniform(160.0, 182.0),
+            rng.uniform(128.0, 150.0),
+        ],
+        dtype=np.float32,
+    )[None, None, :]
     out = blurred * (1.0 - alpha) + dust_rgb * alpha
-    specks = rng.normal(0.0, 8.5 * severity, size=img.shape).astype(np.float32)
+    specks = rng.normal(0.0, 15.0 * severity, size=img.shape).astype(np.float32)
     return np.clip(out + specks, 0.0, 255.0).astype(np.uint8)
 
 

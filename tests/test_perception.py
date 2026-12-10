@@ -188,3 +188,15 @@ def test_onnx_edge_export_smoke(tmp_path: Path) -> None:
     assert report["backends"]["pytorch_fp32"]["mean_ms"] > 0.0
     if "onnxruntime_cpu" in report["backends"]:
         assert report["backends"]["onnxruntime_cpu"]["occ_voxel_agreement_pct"] > 99.5
+
+
+def test_centernet_focal_loss_amp_stability() -> None:
+    """Regression test: confident FP16/BF16 heatmap logits must never produce NaN."""
+    for dtype in (torch.float16, torch.bfloat16, torch.float32):
+        hm_logits = torch.tensor([[[[20.0, -20.0, 0.0]]]], dtype=dtype, requires_grad=True)
+        hm_target = torch.tensor([[[[1.0, 0.0, 0.5]]]], dtype=dtype)
+        loss = MultitaskBEVLoss._centernet_focal_loss(hm_logits, hm_target)
+        loss.backward()
+        assert torch.isfinite(loss).all(), f"Non-finite focal loss for {dtype}"
+        assert hm_logits.grad is not None and torch.isfinite(hm_logits.grad).all()
+

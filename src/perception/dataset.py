@@ -189,8 +189,13 @@ def collect_perception_dataset(
 def prepare_model_inputs_from_packet(
     packet: Dict[str, Any],
     grid: Optional[BEVGridSpec] = None,
+    ego_camera_only: bool = True,
 ) -> Dict[str, torch.Tensor]:
-    """Convert a live ``QuarrySensorSuite.capture()`` packet into batch=1 model input tensors."""
+    """Convert a live ``QuarrySensorSuite.capture()`` packet into batch=1 model input tensors.
+
+    When ``ego_camera_only=True`` (realistic on-vehicle deployment), ``overhead_rgb`` and
+    ``overhead_valid`` are zeroed while preserving the exact 8-tensor static ONNX contract.
+    """
     g = grid or packet.get("grid_spec") or BEVGridSpec()
     over_cam = packet["cameras"]["overhead"]
     cab_cam = packet["cameras"]["cabin"]
@@ -207,6 +212,9 @@ def prepare_model_inputs_from_packet(
 
     over_rgb = (over_cam["rgb"].astype(np.float32) / 255.0).transpose(2, 0, 1)
     cab_rgb = (cab_cam["rgb"].astype(np.float32) / 255.0).transpose(2, 0, 1)
+    if ego_camera_only:
+        over_rgb = np.zeros_like(over_rgb)
+        over_valid = np.zeros_like(over_valid)
 
     return {
         "overhead_rgb": torch.from_numpy(over_rgb).unsqueeze(0),
@@ -231,6 +239,7 @@ class QuarryPerceptionDataset(Dataset):
         modality_dropout_prob: float = 0.0,
         seed: int = 0,
         grid: Optional[BEVGridSpec] = None,
+        ego_camera_only: bool = True,
     ) -> None:
         self.root = Path(dataset_dir)
         manifest_path = self.root / "manifest.json"
@@ -246,6 +255,7 @@ class QuarryPerceptionDataset(Dataset):
         self.modality_dropout_prob = float(modality_dropout_prob)
         self.seed = int(seed)
         self.grid = grid or BEVGridSpec()
+        self.ego_camera_only = bool(ego_camera_only)
 
     def __len__(self) -> int:
         return len(self.files)
@@ -299,6 +309,9 @@ class QuarryPerceptionDataset(Dataset):
 
         over_t = (over_rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)
         cab_t = (cab_rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)
+        if self.ego_camera_only:
+            over_t = np.zeros_like(over_t)
+            over_valid = np.zeros_like(over_valid)
 
         # Training-time modality dropout (RAF / MetaBEV technique so reliability gates learn real fallback)
         if self.split == "train" and self.modality_dropout_prob > 0.0:

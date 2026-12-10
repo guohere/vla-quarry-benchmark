@@ -212,9 +212,10 @@ class ReliabilityGatedFusion(nn.Module):
             ConvBNAct(bev_ch * 3, bev_ch, kernel_size=3, padding=1),
             nn.Conv2d(bev_ch, 3, kernel_size=1),
         )
-        # Residual cross-modal interaction after gated sum
+        # Reliability-modulated concatenation (strict superset of naive_fusion:
+        # at uniform weights [1/3, 1/3, 1/3], 3*w = 1.0 preserves full channel capacity!)
         self.refine = nn.Sequential(
-            ConvBNAct(bev_ch * 2, bev_ch, kernel_size=3, padding=1),
+            ConvBNAct(bev_ch * 3, bev_ch, kernel_size=1, padding=0),
             ResBlock2D(bev_ch),
         )
 
@@ -224,9 +225,9 @@ class ReliabilityGatedFusion(nn.Module):
         f_lidar: torch.Tensor,
         f_radar: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        # Step 1: Radar-guided LiDAR denoising (residual gating so clean LiDAR stays sharp)
+        # Step 1: Radar-guided LiDAR dust denoising (0.15 floor lets radar suppress dust clutter)
         denoise_mask = self.lidar_denoise(torch.cat([f_lidar, f_radar], dim=1))
-        f_lidar_clean = f_lidar * (0.35 + 0.65 * denoise_mask)
+        f_lidar_clean = f_lidar * (0.15 + 0.85 * denoise_mask)
 
         # Step 2: Joint global + spatial cross-modal reliability gating
         cat_all = torch.cat([f_cam, f_lidar_clean, f_radar], dim=1)
@@ -237,9 +238,16 @@ class ReliabilityGatedFusion(nn.Module):
         w_lidar = weights[:, 1:2]
         w_radar = weights[:, 2:3]
 
-        weighted_sum = w_cam * f_cam + w_lidar * f_lidar_clean + w_radar * f_radar
-        max_pool = torch.maximum(torch.maximum(f_cam * w_cam, f_lidar_clean * w_lidar), f_radar * w_radar)
-        fused = self.refine(torch.cat([weighted_sum, max_pool], dim=1))
+        # Scale by 3.0 so equal trust (1/3) acts as unit gain while degraded sensors are suppressed
+        gated_cat = torch.cat(
+            [
+                f_cam * (3.0 * w_cam),
+                f_lidar_clean * (3.0 * w_lidar),
+                f_radar * (3.0 * w_radar),
+            ],
+            dim=1,
+        )
+        fused = self.refine(gated_cat)
         return fused, weights
 
 
@@ -476,13 +484,17 @@ class MultitaskBEVLoss(nn.Module):
     def _centernet_focal_loss(
         hm_logits: torch.Tensor, hm_target: torch.Tensor
     ) -> torch.Tensor:
-        pred = torch.clamp(torch.sigmoid(hm_logits), min=1e-4, max=1.0 - 1e-4)
-        pos_mask = (hm_target >= 0.99).float()
+        # Compute in FP32 log-space: clamp(max=1-1e-4) rounds to 1.0 in FP16/BF16,
+        # causing log(1-pred) * 0 = (-inf) * 0 = NaN on confident positive peaks.
+        logits = hm_logits.float()
+        target = hm_target.float()
+        pred = torch.sigmoid(logits)
+        pos_mask = (target >= 0.99).float()
         neg_mask = 1.0 - pos_mask
-        neg_weights = torch.pow(1.0 - hm_target, 4.0)
+        neg_weights = torch.pow(1.0 - target, 4.0)
 
-        pos_loss = -torch.log(pred) * torch.pow(1.0 - pred, 2.0) * pos_mask
-        neg_loss = -torch.log(1.0 - pred) * torch.pow(pred, 2.0) * neg_weights * neg_mask
+        pos_loss = -F.logsigmoid(logits) * torch.pow(1.0 - pred, 2.0) * pos_mask
+        neg_loss = -F.logsigmoid(-logits) * torch.pow(pred, 2.0) * neg_weights * neg_mask
 
         num_pos = torch.clamp(pos_mask.sum(), min=1.0)
         return (pos_loss.sum() + neg_loss.sum()) / num_pos
@@ -497,6 +509,9 @@ class MultitaskBEVLoss(nn.Module):
         reg_target: torch.Tensor,
         reg_mask: torch.Tensor,
     ) -> Dict[str, torch.Tensor]:
+        occ_logits = occ_logits.float()
+        heatmap_logits = heatmap_logits.float()
+        box_reg = box_reg.float()
         ce_loss = F.cross_entropy(occ_logits, occ_target.long(), weight=self.class_weights)
         dice_loss = self._multiclass_dice_loss(occ_logits, occ_target)
         hm_loss = self._centernet_focal_loss(heatmap_logits, hm_target)

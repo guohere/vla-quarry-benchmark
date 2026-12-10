@@ -113,6 +113,7 @@ class BEVPerceptionWrapper:
         self.ort_session = None
         self.model: Optional[QuarryBEVFusionNet] = None
 
+        self.ego_camera_only = True
         if onnx_path is not None and Path(onnx_path).exists():
             import onnxruntime as ort
 
@@ -127,6 +128,7 @@ class BEVPerceptionWrapper:
             if checkpoint_path is not None and Path(checkpoint_path).exists():
                 ckpt = torch.load(checkpoint_path, map_location=self.device, weights_only=True)
                 mode = str(ckpt.get("mode", mode))
+                self.ego_camera_only = bool(ckpt.get("ego_camera_only", True))
                 self.model = QuarryBEVFusionNet(mode=mode).to(self.device).eval()
                 self.model.load_state_dict(ckpt["model_state_dict"])
             else:
@@ -151,7 +153,9 @@ class BEVPerceptionWrapper:
             include_gt=include_gt,
         )
         t0 = time.perf_counter()
-        inputs_t = prepare_model_inputs_from_packet(packet, self.grid)
+        inputs_t = prepare_model_inputs_from_packet(
+            packet, self.grid, ego_camera_only=self.ego_camera_only
+        )
 
         if self.ort_session is not None:
             ort_in = {k: inputs_t[k].numpy() for k in ONNX_INPUT_NAMES}
