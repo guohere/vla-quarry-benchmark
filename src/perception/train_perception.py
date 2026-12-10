@@ -147,7 +147,7 @@ def train_single_mode(
     if manifest["counts"].get(val_split, 0) == 0:
         val_split = "train"
 
-    model = QuarryBEVFusionNet(mode=mode).to(device)
+    model = QuarryBEVFusionNet(mode=mode, ego_camera_only=ego_camera_only).to(device)
     criterion = MultitaskBEVLoss().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
@@ -430,7 +430,7 @@ def main() -> None:
             ego_camera_only=ego_only,
         )
         # Reload best checkpoint and run full 4-weather test evaluation
-        model = QuarryBEVFusionNet(mode=mode).to(device)
+        model = QuarryBEVFusionNet(mode=mode, ego_camera_only=ego_only).to(device)
         ckpt = torch.load(best_ckpt, map_location=device, weights_only=True)
         model.load_state_dict(ckpt["model_state_dict"])
 

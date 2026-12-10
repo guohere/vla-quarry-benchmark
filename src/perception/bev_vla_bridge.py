@@ -130,10 +130,18 @@ class BEVPerceptionWrapper:
                 mode = str(ckpt.get("mode", mode))
                 # Legacy checkpoints saved before ego_camera_only existed used dual cameras (False)
                 self.ego_camera_only = bool(ckpt.get("ego_camera_only", False))
-                self.model = QuarryBEVFusionNet(mode=mode).to(self.device).eval()
+                self.model = (
+                    QuarryBEVFusionNet(mode=mode, ego_camera_only=self.ego_camera_only)
+                    .to(self.device)
+                    .eval()
+                )
                 self.model.load_state_dict(ckpt["model_state_dict"])
             else:
-                self.model = QuarryBEVFusionNet(mode=mode).to(self.device).eval()
+                self.model = (
+                    QuarryBEVFusionNet(mode=mode, ego_camera_only=self.ego_camera_only)
+                    .to(self.device)
+                    .eval()
+                )
             self.mode = mode
 
     @torch.no_grad()
@@ -159,7 +167,7 @@ class BEVPerceptionWrapper:
         )
 
         if self.ort_session is not None:
-            ort_in = {k: inputs_t[k].numpy() for k in ONNX_INPUT_NAMES}
+            ort_in = {inp.name: inputs_t[inp.name].numpy() for inp in self.ort_session.get_inputs()}
             occ_l, hm_l, reg, rel = self.ort_session.run(list(ONNX_OUTPUT_NAMES), ort_in)
             occ_np, hm_np, reg_np, rel_np = occ_l[0], hm_l[0], reg[0], rel[0]
         else:

@@ -146,14 +146,15 @@ def benchmark_onnxruntime(
         return None
 
     sess = ort.InferenceSession(str(onnx_path), providers=providers)
+    active_inputs = {inp.name: ref_inputs_np[inp.name] for inp in sess.get_inputs()}
     for _ in range(warmup):
-        _ = sess.run(list(ONNX_OUTPUT_NAMES), ref_inputs_np)
+        _ = sess.run(list(ONNX_OUTPUT_NAMES), active_inputs)
 
     lats: List[float] = []
     out = None
     for _ in range(iters):
         t0 = time.perf_counter()
-        out = sess.run(list(ONNX_OUTPUT_NAMES), ref_inputs_np)
+        out = sess.run(list(ONNX_OUTPUT_NAMES), active_inputs)
         lats.append((time.perf_counter() - t0) * 1000.0)
 
     metrics = _summarize_latencies(lats)
@@ -209,9 +210,12 @@ def benchmark_tensorrt_native(
     engine = runtime.deserialize_cuda_engine(serialized)
     context = engine.create_execution_context()
 
-    # Allocate PyTorch CUDA buffers for zero-pycuda TensorRT execution
+    # Allocate PyTorch CUDA buffers only for active inputs in the exported TRT engine
     gpu_tensors: Dict[str, torch.Tensor] = {}
+    engine_tensors = {engine.get_tensor_name(i) for i in range(engine.num_io_tensors)}
     for name in ONNX_INPUT_NAMES:
+        if name not in engine_tensors:
+            continue
         t = torch.from_numpy(ref_inputs_np[name]).cuda().contiguous()
         gpu_tensors[name] = t
         context.set_tensor_address(name, int(t.data_ptr()))
@@ -258,7 +262,8 @@ def run_edge_benchmark(
     if checkpoint_path is not None and checkpoint_path.exists():
         ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
         mode = str(ckpt.get("mode", mode))
-        model = QuarryBEVFusionNet(mode=mode)
+        ego_only = bool(ckpt.get("ego_camera_only", False))
+        model = QuarryBEVFusionNet(mode=mode, ego_camera_only=ego_only)
         model.load_state_dict(ckpt["model_state_dict"])
     else:
         model = QuarryBEVFusionNet(mode=mode)

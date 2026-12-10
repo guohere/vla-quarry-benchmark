@@ -98,15 +98,22 @@ class ResBlock2D(nn.Module):
 class CameraBEVEncoder(nn.Module):
     """Shared lightweight image stem + exact pinhole 3D-to-2D Simple-BEV lifting.
 
-    Projects 3D voxel centers (8 vertical planes x 64 x 64) into ``overhead_cam`` and
-    ``cabin_cam`` feature maps via ``F.grid_sample``, averages visible views, and compresses
-    vertical planes into a ``(B, bev_ch, 64, 64)`` BEV feature tensor.
+    Projects 3D voxel centers (8 vertical planes x 64 x 64) into ``cabin_cam`` (and
+    optionally ``overhead_cam`` when ``ego_camera_only=False``) feature maps via
+    ``F.grid_sample``, and compresses vertical planes into a ``(B, bev_ch, 64, 64)`` BEV tensor.
     """
 
-    def __init__(self, feat_ch: int = 32, bev_ch: int = 64, n_z_planes: int = 8) -> None:
+    def __init__(
+        self,
+        feat_ch: int = 32,
+        bev_ch: int = 64,
+        n_z_planes: int = 8,
+        ego_camera_only: bool = True,
+    ) -> None:
         super().__init__()
         self.feat_ch = feat_ch
         self.n_z_planes = n_z_planes
+        self.ego_camera_only = bool(ego_camera_only)
         # Downsample 256x256 -> 64x64 (stride 4) while preserving fine rock color/edges
         self.stem = nn.Sequential(
             ConvBNAct(3, 24, kernel_size=5, stride=2, padding=2),   # 128x128
@@ -151,15 +158,21 @@ class CameraBEVEncoder(nn.Module):
         cabin_grid: torch.Tensor,
         cabin_valid: torch.Tensor,
     ) -> torch.Tensor:
-        f_over = self.stem(overhead_rgb)
-        f_cab = self.stem(cabin_rgb)
+        if self.ego_camera_only:
+            # Skip overhead_rgb completely so zeroed tensors never poison stem BatchNorm stats!
+            f_cab = self.stem(cabin_rgb)
+            v_fused, m_cab = self._lift_single_view(f_cab, cabin_grid, cabin_valid)
+            vis_ratio = m_cab.mean(dim=2)  # (B, 1, H, W)
+        else:
+            f_over = self.stem(overhead_rgb)
+            f_cab = self.stem(cabin_rgb)
 
-        v_over, m_over = self._lift_single_view(f_over, overhead_grid, overhead_valid)
-        v_cab, m_cab = self._lift_single_view(f_cab, cabin_grid, cabin_valid)
+            v_over, m_over = self._lift_single_view(f_over, overhead_grid, overhead_valid)
+            v_cab, m_cab = self._lift_single_view(f_cab, cabin_grid, cabin_valid)
 
-        denom = torch.clamp(m_over + m_cab, min=1.0)
-        v_fused = (v_over + v_cab) / denom  # (B, C, Zs, H, W)
-        vis_ratio = torch.clamp((m_over + m_cab) * 0.5, 0.0, 1.0).mean(dim=2)  # (B, 1, H, W)
+            denom = torch.clamp(m_over + m_cab, min=1.0)
+            v_fused = (v_over + v_cab) / denom  # (B, C, Zs, H, W)
+            vis_ratio = torch.clamp((m_over + m_cab) * 0.5, 0.0, 1.0).mean(dim=2)  # (B, 1, H, W)
 
         b, c, zs, h, w = v_fused.shape
         bev_in = torch.cat([v_fused.reshape(b, c * zs, h, w), vis_ratio], dim=1)
@@ -297,6 +310,7 @@ class QuarryBEVFusionNet(nn.Module):
         num_occ_classes: int = NUM_SEMANTIC_CLASSES,
         num_det_classes: int = NUM_DETECTION_CLASSES,
         n_cam_z_planes: int = 8,
+        ego_camera_only: bool = True,
     ) -> None:
         super().__init__()
         if mode not in FUSION_MODES:
@@ -306,13 +320,19 @@ class QuarryBEVFusionNet(nn.Module):
         self.nz = nz
         self.num_occ_classes = num_occ_classes
         self.num_det_classes = num_det_classes
+        self.ego_camera_only = bool(ego_camera_only)
 
         self.use_camera = mode in ("camera_only", "naive_fusion", "gated_fusion")
         self.use_lidar = mode in ("lidar_only", "naive_fusion", "gated_fusion")
         self.use_radar = mode in ("radar_only", "naive_fusion", "gated_fusion")
 
         if self.use_camera:
-            self.cam_encoder = CameraBEVEncoder(feat_ch=32, bev_ch=bev_ch, n_z_planes=n_cam_z_planes)
+            self.cam_encoder = CameraBEVEncoder(
+                feat_ch=32,
+                bev_ch=bev_ch,
+                n_z_planes=n_cam_z_planes,
+                ego_camera_only=self.ego_camera_only,
+            )
         if self.use_lidar:
             self.lidar_encoder = PillarBEVEncoder(LIDAR_PILLAR_CHANNELS, bev_ch=bev_ch, dilated=False)
         if self.use_radar:
