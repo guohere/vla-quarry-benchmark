@@ -297,6 +297,12 @@ class SmolVLAAdapter(PolicyAdapter):
         policy = SmolVLAPolicy.from_pretrained(source)
         if hasattr(policy.config, "empty_cameras"):
             policy.config.empty_cameras = max(1, int(getattr(policy.config, "empty_cameras", 0)))
+        if dataset_meta is not None and hasattr(policy.config, "input_features"):
+            raw_feats = getattr(dataset_meta, "features", None)
+            if isinstance(raw_feats, dict) and "observation.state" in raw_feats:
+                ds_state_shape = tuple(raw_feats["observation.state"]["shape"])
+                if "observation.state" in policy.config.input_features:
+                    policy.config.input_features["observation.state"].shape = ds_state_shape
         if n_action_steps is not None and hasattr(policy.config, "n_action_steps"):
             policy.config.n_action_steps = int(n_action_steps)
         return policy

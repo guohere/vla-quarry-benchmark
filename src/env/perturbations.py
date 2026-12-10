@@ -17,6 +17,14 @@ import cv2
 import numpy as np
 
 PERTURB_MODES = ("clean", "dust_haze", "low_light", "cam_jitter")
+WEATHER_MODES = (
+    "clean",
+    "dust_haze",
+    "dense_dust",
+    "low_light",
+    "dust_low_light",
+    "cam_jitter",
+)
 
 
 def _apply_dust_haze(
@@ -105,6 +113,32 @@ def _apply_cam_jitter(
     return warped
 
 
+def _apply_dense_dust(
+    image: np.ndarray,
+    rng: np.random.Generator,
+    severity: float = 1.0,
+) -> np.ndarray:
+    """Simulate a dense quarry dust plume / storm that severely obscures passive RGB vision."""
+    img = image.astype(np.float32)
+    h, w, _ = img.shape
+
+    ksize = 7 if severity < 0.8 else 9
+    blurred = cv2.GaussianBlur(img, (ksize, ksize), sigmaX=2.2 * severity)
+
+    coarse = rng.normal(loc=0.78, scale=0.16, size=(max(4, h // 12), max(4, w // 12))).astype(
+        np.float32
+    )
+    coarse = cv2.resize(coarse, (w, h), interpolation=cv2.INTER_CUBIC)
+    fine = rng.normal(loc=0.0, scale=0.09, size=(h, w)).astype(np.float32)
+    vertical_grad = np.linspace(0.82, 1.18, h, dtype=np.float32)[:, None]
+    alpha = np.clip((coarse + fine) * vertical_grad * 0.86 * severity, 0.45, 0.93)[..., None]
+
+    dust_rgb = np.array([192.0, 170.0, 138.0], dtype=np.float32)[None, None, :]
+    out = blurred * (1.0 - alpha) + dust_rgb * alpha
+    specks = rng.normal(0.0, 8.5 * severity, size=img.shape).astype(np.float32)
+    return np.clip(out + specks, 0.0, 255.0).astype(np.uint8)
+
+
 def apply_visual_perturbation(
     image: np.ndarray,
     mode: str = "clean",
@@ -112,16 +146,21 @@ def apply_visual_perturbation(
     severity: float = 1.0,
 ) -> np.ndarray:
     """Apply a named visual perturbation to an ``(H, W, 3)`` uint8 RGB image."""
-    if mode not in PERTURB_MODES:
-        raise ValueError(f"Unknown perturb_mode={mode!r}. Expected one of {PERTURB_MODES}.")
+    if mode not in WEATHER_MODES:
+        raise ValueError(f"Unknown perturb_mode={mode!r}. Expected one of {WEATHER_MODES}.")
     if mode == "clean":
         return image
 
     rng = rng if rng is not None else np.random.default_rng()
     if mode == "dust_haze":
         return _apply_dust_haze(image, rng, severity=severity)
+    if mode == "dense_dust":
+        return _apply_dense_dust(image, rng, severity=severity)
     if mode == "low_light":
         return _apply_low_light(image, rng, severity=severity)
+    if mode == "dust_low_light":
+        dark = _apply_low_light(image, rng, severity=min(1.25, severity * 1.1))
+        return _apply_dense_dust(dark, rng, severity=severity * 0.92)
     if mode == "cam_jitter":
         return _apply_cam_jitter(image, rng, severity=severity)
     return image

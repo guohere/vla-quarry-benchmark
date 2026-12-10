@@ -17,7 +17,7 @@ import mujoco
 import numpy as np
 from gymnasium import spaces
 
-from src.env.perturbations import PERTURB_MODES, apply_visual_perturbation
+from src.env.perturbations import PERTURB_MODES, WEATHER_MODES, apply_visual_perturbation
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_XML_PATH = REPO_ROOT / "assets" / "quarry_loader.xml"
@@ -183,8 +183,8 @@ class QuarryLoaderEnv(gym.Env):
         render_cameras: bool = True,
     ) -> None:
         super().__init__()
-        if perturb_mode not in PERTURB_MODES:
-            raise ValueError(f"Invalid perturb_mode={perturb_mode!r}. Expected {PERTURB_MODES}.")
+        if perturb_mode not in WEATHER_MODES:
+            raise ValueError(f"Invalid perturb_mode={perturb_mode!r}. Expected {WEATHER_MODES}.")
 
         self.xml_path = Path(xml_path) if xml_path is not None else DEFAULT_XML_PATH
         if not self.xml_path.exists():
@@ -376,21 +376,44 @@ class QuarryLoaderEnv(gym.Env):
         }
 
     # ------------------------------------------------------------------
-    # Camera rendering
+    # Camera rendering (RGB + metric depth)
     # ------------------------------------------------------------------
-    def render_camera(self, camera_name: str, apply_perturbation: bool = True) -> np.ndarray:
+    def render_camera(
+        self,
+        camera_name: str,
+        apply_perturbation: bool = True,
+        perturb_mode: Optional[str] = None,
+        severity: Optional[float] = None,
+        rng: Optional[np.random.Generator] = None,
+    ) -> np.ndarray:
         if self._renderer is None:
             self._renderer = self._init_renderer(self.image_height, self.image_width)
+        self._renderer.disable_depth_rendering()
         self._renderer.update_scene(self.data, camera=camera_name)
         rgb = self._renderer.render()
-        if apply_perturbation and self.perturb_mode != "clean":
+        mode = perturb_mode if perturb_mode is not None else self.perturb_mode
+        sev = float(severity if severity is not None else self.perturb_severity)
+        use_rng = rng if rng is not None else self._perturb_rng
+        if apply_perturbation and mode != "clean":
             rgb = apply_visual_perturbation(
                 rgb,
-                mode=self.perturb_mode,
-                rng=self._perturb_rng,
-                severity=self.perturb_severity,
+                mode=mode,
+                rng=use_rng,
+                severity=sev,
             )
         return np.ascontiguousarray(rgb, dtype=np.uint8)
+
+    def render_depth(self, camera_name: str) -> np.ndarray:
+        """Render exact metric depth in meters ``(H, W)`` float32 for the named camera."""
+        if self._renderer is None:
+            self._renderer = self._init_renderer(self.image_height, self.image_width)
+        self._renderer.enable_depth_rendering()
+        try:
+            self._renderer.update_scene(self.data, camera=camera_name)
+            depth = self._renderer.render()
+        finally:
+            self._renderer.disable_depth_rendering()
+        return np.ascontiguousarray(depth, dtype=np.float32)
 
     def _get_obs(self) -> Dict[str, Any]:
         state = np.concatenate([self.get_joint_qpos(), self.get_joint_qvel()]).astype(np.float32)
@@ -426,7 +449,7 @@ class QuarryLoaderEnv(gym.Env):
 
         if "perturb_mode" in options:
             mode = str(options["perturb_mode"])
-            if mode not in PERTURB_MODES:
+            if mode not in WEATHER_MODES:
                 raise ValueError(f"Unknown perturb_mode={mode!r}")
             self.perturb_mode = mode
 

@@ -89,11 +89,19 @@ def is_lerobot_available() -> bool:
 class LocalQuarryDatasetWriter:
     """Schema-compatible lightweight dataset writer for CPU verification without lerobot."""
 
-    def __init__(self, root: Path, repo_id: str, fps: int, use_videos: bool = False) -> None:
+    def __init__(
+        self,
+        root: Path,
+        repo_id: str,
+        fps: int,
+        use_videos: bool = False,
+        features_override: Optional[Dict[str, Any]] = None,
+    ) -> None:
         self.root = Path(root)
         self.repo_id = repo_id
         self.fps = int(fps)
         self.use_videos = use_videos
+        self.features_spec = features_override or QUARRY_DATASET_FEATURES
         self.episodes_dir = self.root / "episodes"
         self.meta_dir = self.root / "meta"
         self.episodes_dir.mkdir(parents=True, exist_ok=True)
@@ -154,7 +162,7 @@ class LocalQuarryDatasetWriter:
 
         features = {
             k: {**v, "dtype": "image" if v["dtype"] == "video" and not self.use_videos else v["dtype"]}
-            for k, v in QUARRY_DATASET_FEATURES.items()
+            for k, v in self.features_spec.items()
         }
         info = {
             "format": "local_quarry_v1",
@@ -194,6 +202,7 @@ def _create_dataset_writer(
     backend: str,
     use_videos: bool,
     overwrite: bool,
+    features_override: Optional[Dict[str, Any]] = None,
 ):
     if overwrite and dataset_root.exists():
         shutil.rmtree(dataset_root)
@@ -202,6 +211,8 @@ def _create_dataset_writer(
     if resolved_backend == "auto":
         resolved_backend = "lerobot" if is_lerobot_available() else "local"
 
+    base_features = features_override or QUARRY_DATASET_FEATURES
+
     if resolved_backend == "lerobot":
         LeRobotDataset = _import_lerobot_dataset()
         features = {
@@ -209,7 +220,7 @@ def _create_dataset_writer(
                 **v,
                 "dtype": ("video" if use_videos else "image") if k.startswith("observation.images.") else v["dtype"],
             }
-            for k, v in QUARRY_DATASET_FEATURES.items()
+            for k, v in base_features.items()
         }
         create_sig = inspect.signature(LeRobotDataset.create)
         create_kwargs: Dict[str, Any] = {
@@ -225,7 +236,11 @@ def _create_dataset_writer(
         return LeRobotDataset.create(**filtered_kwargs), "lerobot"
 
     return LocalQuarryDatasetWriter(
-        root=dataset_root, repo_id=repo_id, fps=fps, use_videos=use_videos
+        root=dataset_root,
+        repo_id=repo_id,
+        fps=fps,
+        use_videos=use_videos,
+        features_override=base_features,
     ), "local"
 
 

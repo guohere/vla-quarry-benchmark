@@ -26,3 +26,8 @@ wandb>=0.18.0
 pytest>=8.0.0
 tqdm>=4.66.0
 pyyaml>=6.0.1
+
+# Optional: ONNX / TensorRT edge deployment (installed in Colab v2 notebook)
+# onnx>=1.16.0
+# onnxruntime-gpu>=1.19.0
+# tensorrt>=10.0.0
