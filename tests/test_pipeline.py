@@ -34,6 +34,12 @@ from src.eval.render_demo import (
     _compose_comparison_frame,
     _compose_hud_frame,
 )
+from src.policies.registry import (
+    detect_arch_from_checkpoint,
+    get_adapter,
+    list_architectures,
+)
+from src.train.train_policy import parse_args_with_yaml
 from src.train.train_smolvla import (
     CAMERA_RENAME_MAP,
     AugmentedQuarryDataset,
@@ -206,3 +212,42 @@ def test_eval_benchmark_and_hud_composition(tmp_path: Path) -> None:
     )
     assert cmp_frame.shape == (CMP_H, CMP_W, 3)
     assert cmp_frame.dtype == np.uint8
+
+
+def test_policy_registry_and_yaml_config_loading(tmp_path: Path) -> None:
+    """Verify model-agnostic PolicyRegistry adapters, arch auto-detection, and YAML configs."""
+    archs = list_architectures()
+    assert set(archs) == {"smolvla", "act", "diffusion"}
+
+    smol = get_adapter("smolvla")
+    act = get_adapter("act")
+    diff = get_adapter("diffusion")
+    assert smol.supports_language is True
+    assert act.supports_language is False
+    assert diff.supports_language is False
+    assert smol.rename_map == CAMERA_RENAME_MAP
+    assert act.rename_map == {}
+
+    # Auto-detect arch from saved quarry_meta.json or LeRobot config.json
+    for arch in ("smolvla", "act", "diffusion"):
+        d = tmp_path / f"ckpt_{arch}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "quarry_meta.json").write_text(f'{{"policy_arch": "{arch}"}}', encoding="utf-8")
+        assert detect_arch_from_checkpoint(d) == arch
+
+    # Verify YAML experiment configs load cleanly and CLI flags override YAML defaults
+    repo_root = Path(__file__).resolve().parents[1]
+    lora_cfg = repo_root / "configs" / "smolvla_lora_augmented.yaml"
+    act_cfg = repo_root / "configs" / "act_baseline.yaml"
+    assert lora_cfg.exists() and act_cfg.exists()
+
+    parsed_lora = parse_args_with_yaml(argv=["--config", str(lora_cfg), "--steps", "2000"])
+    assert parsed_lora.policy_arch == "smolvla"
+    assert parsed_lora.use_lora is True
+    assert parsed_lora.augment_vision is True
+    assert parsed_lora.lora_r == 16
+    assert parsed_lora.steps == 2000  # CLI flag overrides YAML default (10000)
+
+    parsed_act = parse_args_with_yaml(argv=["--config", str(act_cfg)])
+    assert parsed_act.policy_arch == "act"
+    assert parsed_act.chunk_size == 50

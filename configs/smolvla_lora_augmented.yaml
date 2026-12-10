@@ -1,0 +1,18 @@
+# Parameter-Efficient SmolVLA: Selective LoRA on VLM backbone + full-rank Flow-Matching Action Expert
+policy_arch: smolvla
+model_id: lerobot/smolvla_base
+run_name: smolvla_lora_augmented
+augment_vision: true
+use_lora: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+batch_size: 32
+steps: 10000
+lr: 2.0e-4
+weight_decay: 1.0e-2
+warmup_steps: 300
+precision: bf16
+save_every: 2500
+log_every: 50
+seed: 42

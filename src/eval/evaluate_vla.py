@@ -27,7 +27,12 @@ import matplotlib.pyplot as plt
 from src.data.scripted_expert import ScriptedQuarryExpert
 from src.env.perturbations import PERTURB_MODES
 from src.env.quarry_env import CANONICAL_TASKS, QuarryLoaderEnv
-from src.train.train_smolvla import CAMERA_RENAME_MAP, _import_smolvla_components
+from src.policies.registry import (
+    CAMERA_RENAME_MAP,
+    detect_arch_from_checkpoint,
+    get_adapter,
+)
+from src.train.train_policy import _import_smolvla_components
 
 
 class BasePolicyRunner:
@@ -66,8 +71,8 @@ class ExpertPolicyRunner(BasePolicyRunner):
         return self._expert.is_done()
 
 
-class SmolVLARunner(BasePolicyRunner):
-    """Loads a fine-tuned SmolVLA checkpoint and executes closed-loop control."""
+class LeRobotPolicyRunner(BasePolicyRunner):
+    """Model-agnostic runner for any registered LeRobot checkpoint (SmolVLA, ACT, Diffusion)."""
 
     def __init__(
         self,
@@ -75,6 +80,7 @@ class SmolVLARunner(BasePolicyRunner):
         name: Optional[str] = None,
         device: Optional[str] = None,
         n_action_steps: Optional[int] = None,
+        policy_arch: Optional[str] = None,
     ) -> None:
         self.checkpoint_path = Path(checkpoint_path)
         self.name = name or self.checkpoint_path.parent.name
@@ -82,21 +88,33 @@ class SmolVLARunner(BasePolicyRunner):
             device if device else ("cuda" if torch.cuda.is_available() else "cpu")
         )
 
-        _, SmolVLAPolicy, make_pre_post_processors = _import_smolvla_components()
-        self.policy = SmolVLAPolicy.from_pretrained(str(self.checkpoint_path))
+        self.policy_arch = policy_arch or detect_arch_from_checkpoint(self.checkpoint_path)
+        self.adapter = get_adapter(self.policy_arch)
+        self.policy = self.adapter.load_policy(
+            self.checkpoint_path, n_action_steps=n_action_steps
+        )
         if n_action_steps is not None and hasattr(self.policy.config, "n_action_steps"):
-            self.policy.config.n_action_steps = int(n_action_steps)
-            print(f"[SmolVLARunner] Overriding n_action_steps -> {self.policy.config.n_action_steps}")
+            print(
+                f"[PolicyRunner:{self.policy_arch}] Overriding n_action_steps -> "
+                f"{self.policy.config.n_action_steps}"
+            )
         self.policy.to(self.device)
         self.policy.eval()
 
-        # Load camera rename map saved alongside the checkpoint
+        # Load camera rename map saved alongside the checkpoint (fallback to adapter default)
         meta_path = self.checkpoint_path / "quarry_meta.json"
         if meta_path.exists():
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            self.rename_map: Dict[str, str] = meta.get("camera_rename_map", dict(CAMERA_RENAME_MAP))
+            self.rename_map: Dict[str, str] = meta.get(
+                "camera_rename_map", dict(self.adapter.rename_map)
+            )
         else:
-            self.rename_map = dict(CAMERA_RENAME_MAP)
+            self.rename_map = dict(self.adapter.rename_map)
+
+        try:
+            from lerobot.policies.factory import make_pre_post_processors
+        except ImportError:
+            make_pre_post_processors = None
 
         self.preprocessor, self.postprocessor = self._load_processors(
             make_pre_post_processors=make_pre_post_processors
@@ -155,16 +173,15 @@ class SmolVLARunner(BasePolicyRunner):
                 print(f"[SmolVLARunner] Loaded processors from {ckpt}")
                 return pre, post
             except Exception as flat_exc:
-                # 3. Last resort: rebuild from base SmolVLA config so tokenizer always runs
+                # 3. Last resort: rebuild from default base model (if pretrained) or policy config
                 print(
                     f"[WARN] Could not load saved processors from {ckpt} ({flat_exc}); "
-                    "rebuilding from lerobot/smolvla_base."
+                    f"rebuilding default processors for arch={self.policy_arch}."
                 )
-                return make_pre_post_processors(
-                    self.policy.config,
-                    pretrained_path="lerobot/smolvla_base",
-                    preprocessor_overrides=overrides,
-                )
+                kwargs: Dict[str, Any] = {"preprocessor_overrides": overrides}
+                if self.adapter.default_model_id:
+                    kwargs["pretrained_path"] = self.adapter.default_model_id
+                return make_pre_post_processors(self.policy.config, **kwargs)
 
         raise RuntimeError(
             f"Could not initialize LeRobot pre/post-processors for checkpoint {ckpt}."
@@ -176,8 +193,9 @@ class SmolVLARunner(BasePolicyRunner):
 
     def _obs_to_batch(self, obs: Dict[str, Any]) -> Dict[str, Any]:
         batch: Dict[str, Any] = {}
-        for src_key, dst_key in self.rename_map.items():
-            img = obs[src_key]  # (H, W, 3) uint8
+        for cam_key in ("observation.images.overhead", "observation.images.cabin"):
+            dst_key = self.rename_map.get(cam_key, cam_key)
+            img = obs[cam_key]  # (H, W, 3) uint8
             tensor = (
                 torch.from_numpy(img)
                 .permute(2, 0, 1)
@@ -190,7 +208,8 @@ class SmolVLARunner(BasePolicyRunner):
 
         state = torch.from_numpy(obs["observation.state"]).unsqueeze(0).float().to(self.device)
         batch["observation.state"] = state
-        batch["task"] = [str(obs["task"])]
+        if self.adapter.supports_language:
+            batch["task"] = [str(obs["task"])]
         return batch
 
     @torch.inference_mode()
@@ -221,6 +240,10 @@ class SmolVLARunner(BasePolicyRunner):
 
         action = action_tensor.detach().cpu().numpy().reshape(-1).astype(np.float32)
         return np.clip(action[:5], -1.0, 1.0), dt_ms
+
+
+# Backwards-compatible alias for existing imports
+SmolVLARunner = LeRobotPolicyRunner
 
 
 def run_episode(
@@ -710,6 +733,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional path to visually augmented SmolVLA checkpoint for ablation comparison.",
     )
     parser.add_argument(
+        "--checkpoints",
+        nargs="+",
+        default=None,
+        help=(
+            "Model-agnostic list of 'Label=Path' entries to benchmark side-by-side "
+            "(auto-detects SmolVLA, ACT, or Diffusion from each checkpoint)."
+        ),
+    )
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path("./outputs"),
@@ -746,13 +778,17 @@ def main() -> None:
         runners.append(ExpertPolicyRunner(name="Scripted Expert (Oracle)"))
         render_cameras = not args.dry_run
     else:
-        if args.baseline_checkpoint is None and args.augmented_checkpoint is None:
+        if (
+            args.baseline_checkpoint is None
+            and args.augmented_checkpoint is None
+            and not args.checkpoints
+        ):
             raise ValueError(
-                "Provide --baseline-checkpoint and/or --augmented-checkpoint when --policy-type=smolvla."
+                "Provide --checkpoints, --baseline-checkpoint, and/or --augmented-checkpoint."
             )
         if args.baseline_checkpoint is not None:
             runners.append(
-                SmolVLARunner(
+                LeRobotPolicyRunner(
                     args.baseline_checkpoint,
                     name="SmolVLA Baseline",
                     device=args.device,
@@ -761,13 +797,28 @@ def main() -> None:
             )
         if args.augmented_checkpoint is not None:
             runners.append(
-                SmolVLARunner(
+                LeRobotPolicyRunner(
                     args.augmented_checkpoint,
                     name="SmolVLA + Vision Aug",
                     device=args.device,
                     n_action_steps=args.n_action_steps,
                 )
             )
+        if args.checkpoints:
+            for item in args.checkpoints:
+                if "=" in item:
+                    label, path_str = item.split("=", 1)
+                else:
+                    path_str = item
+                    label = Path(path_str).parent.name
+                runners.append(
+                    LeRobotPolicyRunner(
+                        Path(path_str),
+                        name=label.strip(),
+                        device=args.device,
+                        n_action_steps=args.n_action_steps,
+                    )
+                )
 
     run_full_benchmark(
         runners=runners,

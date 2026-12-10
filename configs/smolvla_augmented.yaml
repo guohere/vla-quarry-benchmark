@@ -1,0 +1,15 @@
+# Visually Augmented SmolVLA fine-tuning (quarry dust, low-light/glare, cab jitter)
+policy_arch: smolvla
+model_id: lerobot/smolvla_base
+run_name: smolvla_augmented
+augment_vision: true
+use_lora: false
+batch_size: 32
+steps: 10000
+lr: 1.0e-4
+weight_decay: 1.0e-2
+warmup_steps: 500
+precision: bf16
+save_every: 2500
+log_every: 50
+seed: 42

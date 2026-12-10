@@ -1,0 +1,17 @@
+# Non-language imitation baseline: Action Chunking with Transformers (ACT)
+# Demonstrates why language-conditioned VLAs are required for counterfactual prompt switching
+policy_arch: act
+run_name: act_baseline
+augment_vision: true
+use_lora: false
+chunk_size: 50
+n_action_steps: 50
+batch_size: 32
+steps: 10000
+lr: 1.0e-4
+weight_decay: 1.0e-4
+warmup_steps: 300
+precision: bf16
+save_every: 2500
+log_every: 50
+seed: 42
