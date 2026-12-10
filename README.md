@@ -16,6 +16,8 @@ Identical initial quarry scene & dust degradation — **Left:** Baseline SmolVLA
 ![Harsh-Environment Visual Robustness Ablation](assets/robustness_ablation.png)
 
 > Full HD MP4 rollouts, 160-episode LeRobot dataset, and fine-tuned SmolVLA checkpoints are hosted on Hugging Face Hub: [`deepfakehiddenlayer/vla-quarry-smolvla`](https://huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla).
+>
+> **Deep-Dive Technical Report / Blog:** Read the full engineering write-up (motivation, architecture, ablations, debugging forensics & references) in [`docs/TECHNICAL_BLOG.md`](docs/TECHNICAL_BLOG.md).
 
 ---
 
@@ -161,12 +163,59 @@ Evaluated on **NVIDIA L4 (24 GB)** in headless MuJoCo (`MUJOCO_GL=egl`) with 10-
 
 ---
 
+## v2.0 Benchmark: Ego-Mounted 3D BEV Sensor Fusion & TensorRT FP16 Edge Deployment
+
+Passive RGB vision hits a physical ceiling in blinding quarry dust storms and unlit night shifts. **v2.0** (`src/env/sensors.py`, `src/perception/`) extends the quarry with synchronized **ego-mounted `cabin_cam` RGB + 16-beam 3D LiDAR** (Beer-Lambert dust attenuation & airborne backscatter) **+ 77 GHz 4D Doppler Radar** (dust-penetrating, with realistic sparsity, `2.5°/5.5°` angular jitter, and metallic multipath ghosts), evaluated on a 50% side-swapped 3D occupancy & detection dataset (`batch_size=16`, `epochs=30`, `lr=1e-3`, `15%` feature-level modality dropout, identical BEV FPN + FlashOcc + CenterPoint heads across all 5 modes).
+
+### 1. Foreground 3D Semantic Occupancy mIoU (%) Across Weather Conditions (30 Epochs, Ego-Camera)
+
+| Model | Params | `clean` | `low_light` | `dense_dust` | `dust_low_light` | **Mean (All)** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **radar_only** | 1.54M | 59.3% | 59.3% | 59.1% | 59.1% | **59.2%** |
+| **camera_only** *(ego `cabin_cam`)* | 1.53M | 64.9% | 63.9% | 61.2% | 58.8% | **62.2%** |
+| **lidar_only** | 1.54M | 64.9% | 64.9% | 61.2% | 61.2% | **63.1%** |
+| **gated_fusion** *(L4DR + Sigmoid Gate)* | 2.11M | 66.0% | 64.7% | 61.6% | **61.4%** | **63.4%** |
+| **naive_fusion** *(BEVFusion Concat)* | 1.91M | **68.9%** | **67.2%** | **62.5%** | **61.4%** | **65.0%** |
+
+### 2. Rock-Class 3D mIoU (`grey_rock` + `red_ore`, 50% Side-Swapped) & 3D Localization
+
+| Model | Rock mIoU (`clean`) | Rock mIoU (`dense_dust`) | 3D Loc Err (`clean`) | 3D Loc Err (`dense_dust`) | 3D Recall@15cm (`dense_dust`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **radar_only** | 8.3% | 7.9% | 24.0 cm | 24.4 cm | 68.0% |
+| **lidar_only** | 18.1% | 10.2% | 22.9 cm | 22.3 cm | 74.2% |
+| **camera_only** | 19.3% | 11.0% | **13.4 cm** | 21.4 cm | 73.4% |
+| **gated_fusion** | 21.4% | 11.2% | 19.8 cm | 21.7 cm | 74.8% |
+| **naive_fusion** | **28.7%** | **13.6%** | 18.3 cm | **20.7 cm** | **77.1%** |
+
+### 3. Learned Cross-Modal Reliability Gate Shift (`gated_fusion`, Zero Weather Labels)
+
+| Weather Condition | Camera Weight | LiDAR Weight | 4D Radar Weight |
+| :--- | :---: | :---: | :---: |
+| `clean` | 0.391 | 0.471 | 0.138 |
+| `low_light` | 0.357 *(↓)* | **0.494** *(↑)* | 0.149 *(↑)* |
+| `dense_dust` | 0.341 *(↓↓)* | 0.491 | 0.168 *(↑↑)* |
+| `dust_low_light` | **0.329** *(↓↓↓)* | **0.496** *(↑)* | **0.175** *(↑↑↑, +27%)* |
+
+### 4. Edge Deployment Latency & Numerical Parity (`QuarryBEVFusionNet`, `batch=1`, CUDA GPU, `8.09 MB` ONNX)
+
+| Backend | Mean Latency (ms) | p95 Latency (ms) | Throughput (FPS) | Speedup vs FP32 | Max Occ Logit Diff | 3D Voxel Agreement |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **PyTorch FP32 (Eager)** | 6.47 ms | 6.56 ms | 154.5 FPS | 1.00× | 0.0000 | 100.0% |
+| **PyTorch FP16 (AMP)** | 9.11 ms | 9.24 ms | 109.8 FPS | 0.71× *(launch-bound)* | — | 100.0% |
+| **ONNX Runtime (CUDA EP)** | 3.14 ms | 3.23 ms | 318.2 FPS | 2.06× | 0.0048 | 100.0% |
+| **TensorRT FP16 (Native)** | **1.25 ms** | **1.26 ms** | **798.2 FPS** | **5.17×** | 0.0055 | **100.0%** |
+
+---
+
 ## Engineering Notes: Failure Modes & Fixes
 
 1. **Domain Randomization + Training Horizon Scaling (+55 to +65 pp across all conditions):** Clean-trained `SmolVLA Baseline` severely overfit to synthetic MuJoCo textures and lighting, collapsing to `0.0%` under `dust_haze`, `low_light`, and `cam_jitter`. Injecting quarry dust haze, low-light/glare shifts, Gaussian blur, and cab vibration (`--augment-vision`) plus scaling from `5k → 10k` steps drove clean unseen-layout success from `20.0% → 50.0% → 70.0%`, jumped **Counterfactual Prompt Switch Accuracy 11× (`5.0% → 15.0% → 55.0%`)**, and held `55%–65%` accuracy even under harsh visual degradations.
 2. **Action-Chunking Latency & Replanning Horizon (`81.3 Hz` vs `13.6 Hz`):** Because SmolVLA predicts 50-step flow-matching action chunks, 49/50 control ticks pop from the cached queue (~`5.6 ms`) while 1/50 runs the full VLM + flow-matching pass (~`350–680 ms`), explaining why `p95 = 5.62 ms < mean = 12.86 ms` (`77.8 Hz`). Empirically sweeping `--n-action-steps` on the 5k Baseline confirmed the throughput/covariate-shift tradeoff: shrinking the chunk horizon from `50 → 10` dropped control throughput **5.8×** (`79.8 Hz → 13.6 Hz`, `p95: 6.16 ms → 683.62 ms`) while slightly *reducing* accuracy (`22.5% → 20.0%` standard, `10.0% → 0.0%` counterfactual) as frequent replanning exposed the clean-trained policy to intermediate state covariate shift.
 3. **Bucket Heel Contact, Rock Retention & Settled Early Termination:** Aligning all bucket cheek plates flush with the floor, switching rock collision primitives to rounded `ellipsoid` boulders (`condim=6`) with a beveled low-friction (`μ=0.10`) cutting blade, and adding a 12-step ground-level `curl_close` phase raised scripted expert accuracy from `0% → 90% → 100.0%` (`40/40`, `2.00` rocks/scoop, `0` contamination). Adding 10-step (`1.0 s`) settled early termination cut ~60 idle post-dump frames per rollout (`mean_steps_to_success = 172.7`).
 4. **SmolVLA 3-Camera Alignment & Preprocessor Pipeline:** Pretrained `lerobot/smolvla_base` expects `camera1..3`. Mapping `overhead -> camera1`, `cabin -> camera2`, and setting `empty_cameras=1` preserves pretrained projections, while placing `overhead_cam` behind the loader keeps `+Y` as visual LEFT in both cameras. Checkpoints save `PolicyProcessorPipeline` JSONs alongside weights and auto-sync to Hugging Face Hub (`--hf-repo-id`, `--resume-from-hf`) every `2,500` steps for crash-resilient Colab runs.
+5. **AMP FP16/BF16 CenterNet Focal-Loss `NaN` Root Cause:** Calling `torch.clamp(sigmoid(hm_logits), max=1 - 1e-4)` inside `torch.amp.autocast` caused `0.9999` to round to exact `1.0` in both FP16 (max `< 1` is `0.9995`) and BF16 (`0.9961`), yielding `log(1 - 1) * 0 = (-inf) * 0 = NaN` once positive peaks grew confident. Moving `MultitaskBEVLoss` outside `autocast` in FP32 and rewriting focal loss in log-space with `F.logsigmoid(logits)` and `F.logsigmoid(-logits)` eliminated `NaN`s completely (verified via unit test at `±20.0` logits).
+6. **BatchNorm Zero-Poisoning & Honest `naive_fusion` vs `gated_fusion` Analysis:** Passing all-zero `overhead_rgb` through the shared `CameraBEVEncoder.stem` initially poisoned `BatchNorm2d` running stats toward dark images (causing `low_light` to beat `clean`!). Skipping `overhead_rgb` in `ego_camera_only` mode and moving modality dropout to **feature level** (post-BN) fixed the hierarchy completely. At 30 epochs, `naive_fusion` (`65.0%`, `28.7%` rock mIoU) slightly outperformed `gated_fusion` (`63.4%`, `21.4%`) on test despite `gated_fusion` hitting lower train loss (`0.2748` vs `0.2953`) — a classic capacity-vs-data trade-off (`+202k` gate params on 60 episodes), while `gated_fusion` delivered clean monotonic sensor-reliability monitoring (`Camera: 0.391 → 0.329`, `Radar: 0.138 → 0.175`).
+7. **Why Eager PyTorch FP16 (`9.11 ms`) Was Slower Than FP32 (`6.47 ms`) at `batch=1`:** For a compact `2.11M`-param BEV CNN at `batch=1`, eager PyTorch is CPU kernel-launch and autocast-dispatch bound rather than GPU compute bound. Static-shape **TensorRT 10 FP16** fuses Conv+BN+SiLU layers and removes Python dispatch overhead, delivering **`1.25 ms` (`798.2 FPS`, 5.17× faster)** with **100.0% 3D voxel agreement**.
 
 ---
 
