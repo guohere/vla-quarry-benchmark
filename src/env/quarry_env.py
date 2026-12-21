@@ -337,15 +337,62 @@ class QuarryLoaderEnv(gym.Env):
         positions = self.get_material_positions(material)
         return positions.mean(axis=0)
 
-    def _count_in_hopper(self, material: str, hopper: str) -> int:
+    def _in_hopper_mask(self, positions: np.ndarray, hopper: str) -> np.ndarray:
         center = self.HOPPER_CENTERS[hopper]
-        positions = self.get_material_positions(material)
         in_x = np.abs(positions[:, 0] - center[0]) <= self.HOPPER_HALF_XY
         in_y = np.abs(positions[:, 1] - center[1]) <= self.HOPPER_HALF_XY
         in_z = (positions[:, 2] >= self.HOPPER_Z_RANGE[0]) & (
             positions[:, 2] <= self.HOPPER_Z_RANGE[1]
         )
-        return int(np.sum(in_x & in_y & in_z))
+        return in_x & in_y & in_z
+
+    def _count_in_hopper(self, material: str, hopper: str) -> int:
+        positions = self.get_material_positions(material)
+        return int(np.sum(self._in_hopper_mask(positions, hopper)))
+
+    def get_remaining_material_positions(self, material: str) -> np.ndarray:
+        """Return ``(K, 3)`` positions of target boulders NOT currently inside either hopper."""
+        positions = self.get_material_positions(material)
+        in_left = self._in_hopper_mask(positions, "left_hopper")
+        in_right = self._in_hopper_mask(positions, "right_hopper")
+        return positions[~(in_left | in_right)]
+
+    def get_active_pile_center(
+        self, material: str, cluster_radius: float = 0.22
+    ) -> np.ndarray:
+        """Return target scoop centroid for remaining boulders on the quarry pad.
+
+        When all 4 boulders remain clustered (Cycle 1), returns their exact mean.
+        When remaining boulders are scattered (Cycle 2+), selects the densest local cluster
+        within ``cluster_radius`` (one bucket width) so the loader never aims at empty ground
+        between widely separated rocks.
+        """
+        rem = self.get_remaining_material_positions(material)
+        if rem.shape[0] == 0:
+            return self.get_pile_center(material)
+        if rem.shape[0] == 1:
+            return rem[0].copy()
+
+        # Check if all remaining rocks fit inside one scoop cluster
+        xy = rem[:, :2]
+        dists = np.linalg.norm(xy[:, None, :] - xy[None, :, :], axis=-1)
+        if float(dists.max()) <= cluster_radius:
+            return rem.mean(axis=0)
+
+        # Otherwise pick the cluster with the most rocks within cluster_radius (tie-break: closest to nominal)
+        nominal = self.GREY_NOMINAL_XY if material == "grey_rock" else self.RED_NOMINAL_XY
+        best_members = None
+        best_key = (-1, -1e9)
+        for i in range(rem.shape[0]):
+            members = np.nonzero(dists[i] <= cluster_radius)[0]
+            centroid_xy = xy[members].mean(axis=0)
+            dist_to_nom = float(np.linalg.norm(centroid_xy - nominal))
+            key = (int(members.size), -dist_to_nom)
+            if key > best_key:
+                best_key = key
+                best_members = members
+        assert best_members is not None
+        return rem[best_members].mean(axis=0)
 
     def evaluate_status(self) -> Dict[str, Any]:
         """Compute task success and contamination metrics for the current physics state."""

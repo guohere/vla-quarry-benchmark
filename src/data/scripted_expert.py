@@ -119,11 +119,16 @@ class ScriptedQuarryExpert:
         target_mat = env.current_task.target_material
         target_hop = env.current_task.target_hopper
 
-        pile_center = env.get_pile_center(target_mat)
+        rem_rocks = env.get_remaining_material_positions(target_mat)
+        is_sparse_cleanup = 0 < rem_rocks.shape[0] <= 2
+        pile_center = env.get_active_pile_center(target_mat)
         hopper_center = env.HOPPER_CENTERS[target_hop]
 
-        # Choose base_x near nominal so pile sits in the sweet spot of radial reach (~1.05-1.22 m)
-        approach_base_x = float(np.clip(pile_center[0] - 1.10, -0.20, 0.35))
+        # Choose base_x near nominal so pile sits in the sweet spot of radial reach (~1.05-1.22 m).
+        # Sparse cleanup allows full base_x travel (+0.45 m) to reach rocks pushed forward in Cycle 1.
+        max_bx = 0.45 if is_sparse_cleanup else 0.35
+        bx_offset = 1.00 if is_sparse_cleanup else 1.10
+        approach_base_x = float(np.clip(pile_center[0] - bx_offset, -0.20, max_bx))
         dx_pile = float(pile_center[0] - approach_base_x)
         dy_pile = float(pile_center[1])
         pile_yaw = float(np.arctan2(dy_pile, dx_pile))
@@ -150,17 +155,28 @@ class ScriptedQuarryExpert:
             )
 
         # Key joint-space keyframes (bucket tip is ~0.31 m ahead of wrist along radial line)
-        # 1. Hover behind pile aligned with its radial line
-        r_behind = float(np.clip(pile_r - 0.43, 0.54, 0.94))
-        r_mid = float(np.clip(pile_r - 0.10, 0.80, 1.20))
-        r_scoop_end = float(np.clip(pile_r + 0.08, 0.95, 1.32))
+        r_behind = float(
+            np.clip(pile_r - (0.45 if is_sparse_cleanup else 0.43), 0.48, 1.15 if is_sparse_cleanup else 0.94)
+        )
+        r_mid = float(np.clip(pile_r - 0.10, 0.80, 1.22))
+        r_scoop_end = float(
+            np.clip(pile_r + (0.05 if is_sparse_cleanup else 0.08), 0.90, 1.45 if is_sparse_cleanup else 1.32)
+        )
 
         q_pre_align = ik(approach_base_x, pile_yaw, r_behind, 0.24, 0.0)
-        q_lower = ik(approach_base_x, pile_yaw, r_behind, 0.070, -0.04)
-        q_drive_mid = ik(approach_base_x, pile_yaw, r_mid, 0.068, -0.02)
-        q_drive_end = ik(approach_base_x, pile_yaw, r_scoop_end, 0.078, 0.22)
-        # Dedicated curl-in-place before lifting so captured rocks seat against rear wall
-        q_curl_close = ik(approach_base_x, pile_yaw, min(r_scoop_end + 0.02, 1.32), 0.145, 0.88)
+        if is_sparse_cleanup:
+            # Isolated unbraced boulders roll ahead of a slow push; stay flat on floor during
+            # a brisk 5-step inertial undercut, then curl sharply upward over the bowl center.
+            q_lower = ik(approach_base_x, pile_yaw, r_behind, 0.064, -0.04)
+            q_drive_end = ik(approach_base_x, pile_yaw, r_scoop_end, 0.066, 0.02)
+            q_curl_close = ik(approach_base_x, pile_yaw, min(r_scoop_end + 0.02, 1.45), 0.160, 0.98)
+        else:
+            q_lower = ik(approach_base_x, pile_yaw, r_behind, 0.070, -0.04)
+            q_drive_mid = ik(approach_base_x, pile_yaw, r_mid, 0.068, -0.02)
+            q_drive_end = ik(approach_base_x, pile_yaw, r_scoop_end, 0.078, 0.22)
+            # Dedicated curl-in-place before lifting so captured rocks seat against rear wall
+            q_curl_close = ik(approach_base_x, pile_yaw, min(r_scoop_end + 0.02, 1.32), 0.145, 0.88)
+
         q_curl_lift = ik(approach_base_x, pile_yaw, min(r_scoop_end - 0.06, 1.00), 0.68, 0.95)
         q_slew_hopper = ik(dump_base_x, hop_yaw, max(0.86, hop_r - 0.12), 0.70, 0.95)
         q_over_hopper = ik(dump_base_x, hop_yaw, max(0.88, hop_r - 0.07), 0.64, 0.78)
@@ -168,12 +184,23 @@ class ScriptedQuarryExpert:
         q_shake_a = ik(dump_base_x, hop_yaw, max(0.88, hop_r - 0.07), 0.64, -1.05)
         q_shake_b = ik(dump_base_x, hop_yaw, max(0.88, hop_r - 0.07), 0.63, -1.38)
 
-        self._segments = [
-            _WaypointSegment("align_approach", q_home, q_pre_align, 20),
-            _WaypointSegment("lower_bucket", q_pre_align, q_lower, 14),
-            _WaypointSegment("scoop_enter", q_lower, q_drive_mid, 18),
-            _WaypointSegment("scoop_capture", q_drive_mid, q_drive_end, 14),
-            _WaypointSegment("curl_close", q_drive_end, q_curl_close, 12),
+        if is_sparse_cleanup:
+            scoop_segments = [
+                _WaypointSegment("align_approach", q_home, q_pre_align, 18),
+                _WaypointSegment("lower_bucket", q_pre_align, q_lower, 12),
+                _WaypointSegment("scoop_undercut", q_lower, q_drive_end, 5),
+                _WaypointSegment("curl_close", q_drive_end, q_curl_close, 8),
+            ]
+        else:
+            scoop_segments = [
+                _WaypointSegment("align_approach", q_home, q_pre_align, 20),
+                _WaypointSegment("lower_bucket", q_pre_align, q_lower, 14),
+                _WaypointSegment("scoop_enter", q_lower, q_drive_mid, 18),
+                _WaypointSegment("scoop_capture", q_drive_mid, q_drive_end, 14),
+                _WaypointSegment("curl_close", q_drive_end, q_curl_close, 12),
+            ]
+
+        self._segments = scoop_segments + [
             _WaypointSegment("curl_and_lift", q_curl_close, q_curl_lift, 22),
             _WaypointSegment("slew_to_hopper", q_curl_lift, q_slew_hopper, 34),
             _WaypointSegment("position_hopper", q_slew_hopper, q_over_hopper, 10),
