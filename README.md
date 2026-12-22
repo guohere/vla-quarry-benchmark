@@ -207,30 +207,36 @@ Passive RGB vision hits a physical ceiling in blinding quarry dust storms and un
 
 ---
 
-## v2.1 Diagnostic: Hierarchical System-2 / System-1 Multi-Cycle Clearing (Stage 1, Zero-Retrain)
+## v2.1 Benchmark: Hierarchical System-2 / System-1 Multi-Cycle Clearing (Stage 1 → Stage 2)
 
-To test clearing **all 4/4 target boulders** without gaming bucket geometry or training fragile 600-step monolithic trajectories, [`src/eval/multi_cycle_eval.py`](src/eval/multi_cycle_eval.py) pairs our **v2 3D BEV Fusion model (`gated_fusion`, System-2 supervisor)** with our **v1 10k SmolVLA policy (System-1 continuous 10 Hz controller)** in a repeated `dig → haul → dump → return_to_home → policy.reset() → inspect_pad` loop (`max_cycles=4`, 20 unseen randomized episodes on NVIDIA L4, clean weather). Comparing `Oracle-S2` vs. `BEV-S2` cleanly separates **System-2 perception errors** from **System-1 control errors** before committing GPU budget to Stage 2 fine-tuning:
+To test clearing **all 4/4 target boulders** without gaming bucket geometry or training fragile 600-step monolithic trajectories, [`src/eval/multi_cycle_eval.py`](src/eval/multi_cycle_eval.py) pairs our **v2 3D BEV Fusion model (`gated_fusion`, System-2 supervisor)** with our **SmolVLA policy (System-1 continuous 10 Hz controller)** in a repeated `dig → haul → dump → return_to_home → policy.reset() → inspect_pad` loop (`max_cycles=4`, 20 unseen randomized episodes on NVIDIA L4, clean weather, `min_pad_voxels=3`).
 
-### 1. Overall Multi-Cycle Clearing Performance (20 Episodes × Up to 4 Cycles)
+- **Stage 1 (Zero-Retrain Diagnostic):** Evaluated v1 `smolvla_augmented/latest` (10k) out of the box with both `Oracle-S2` and `BEV-S2`, isolating **`10/10` Cycle-2 failures = `out_of_range_scatter`** (`0` stalls, `0` contamination).
+- **Stage 2 (Targeted Scattered-Rock Continuation Fine-Tune):** Collected `240` balanced episodes (`35,313` frames: `120` Cycle-1 replay + `120` realistic post-Cycle-1/2 scattered cleanup episodes with `mean_scatter = 38.3 cm` via [`src/data/collect_stage2_demos.py`](src/data/collect_stage2_demos.py)), then continued fine-tuning from `smolvla_augmented/latest` for `5,000` steps (`float32` master weights + `bf16` AMP, `lr = 5e-5`, `batch_size = 32`, `loss: 0.0540 → 0.0035`, `11.38 GB` peak VRAM, checkpoint hosted at `smolvla_stage2_multicycle/latest` on Hugging Face Hub).
 
-| System Configuration | 4/4 Full Clear (%) | >=1 Rock Success (%) | Mean Rocks (/4) | Mean Cycles | S2 Acc (%) | S2 Early-Stop (FN) | S2 False-Loop (FP) |
+### 1. Stage 1 (Zero-Retrain) → Stage 2 (Scattered-Rock FT) Progression (Exact Same 20 Seeds)
+
+| System Configuration | 4/4 Full Clear (%) | >=1 Rock Success (%) | Mean Rocks (/4) | Mean Cycles | S2 Acc (%) | S2 FN / FP | Contamination |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Multi-Cycle Scripted Expert (Oracle-S2)** | **85.0%** *(17/20)* | **100.0%** | **3.85 / 4.00** | 2.30 | 100.0% | 0 | 0 |
-| **Oracle-S2 + SmolVLA (10k, zero-retrain)** | **0.0%** *(0/20)* | **75.0%** *(15/20)* | **1.10 / 4.00** | 4.00 | 100.0% | 0 | 0 |
-| **BEV-S2 + SmolVLA (10k, zero-retrain)** | **0.0%** *(0/20)* | **60.0%** *(12/20)* | **0.90 / 4.00** | 3.20 | **91.4%** | 6 | 0 |
+| **Multi-Cycle Scripted Expert (Oracle-S2)** | **85.0%** *(17/20)* | **100.0%** | **3.85 / 4.00** | 2.30 | 100.0% | 0 / 0 | 0 |
+| **Stage 1: Oracle-S2 + SmolVLA (10k, zero-retrain)** | 0.0% *(0/20)* | 75.0% *(15/20)* | 1.10 / 4.00 | 4.00 | 100.0% | 0 / 0 | 0 |
+| **Stage 1: BEV-S2 + SmolVLA (10k, zero-retrain)** | 0.0% *(0/20)* | 60.0% *(12/20)* | 0.90 / 4.00 | 3.20 | **91.4%** | 6 / 0 | 0 |
+| **Stage 2: Oracle-S2 + SmolVLA (+5k scattered-rock FT)** | **10.0%** *(2/20)* | **80.0%** *(16/20)* | **1.75 / 4.00** *(+59%)* | 3.80 | 100.0% | 0 / 0 | 0 |
+| **Stage 2: BEV-S2 + SmolVLA (+5k scattered-rock FT)** | **10.0%** *(2/20)* | **75.0%** *(15/20)* | **1.65 / 4.00** *(+83%)* | 2.95 | 85.1% | 8 / 2 | 0 |
 
-### 2. Exact Episode & Cycle-2 Conditional Failure Taxonomy
+### 2. Exact Episode & Cycle-2 Failure Taxonomy (`min_pad_voxels=3`)
 
 | System Configuration | `cleared_4of4` | `out_of_range_scatter` | `sparse_pile_stall` | `s2_early_stop` | `cycle1_failed` | `contamination` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Multi-Cycle Scripted Expert (Oracle-S2)** | 17 | 3 | 0 | 0 | 0 | 0 |
-| **Oracle-S2 + SmolVLA (10k, zero-retrain)** | 0 | **10** | 0 | 0 | 10 | 0 |
-| **BEV-S2 + SmolVLA (10k, zero-retrain)** | 0 | 5 | 0 | 6 | 9 | 0 |
+| **Stage 1: Oracle-S2 + SmolVLA (10k)** | 0 | 10 | 0 | 0 | 10 | 0 |
+| **Stage 1: BEV-S2 + SmolVLA (10k)** | 0 | 5 | 0 | 6 | 9 | 0 |
+| **Stage 2: Oracle-S2 + SmolVLA (+5k FT)** | **2** | 10 | 0 | 0 | **8** | 0 |
+| **Stage 2: BEV-S2 + SmolVLA (+5k FT)** | **2** | 4 | 0 | 8 | **6** | 0 |
 
-*Among episodes that cleared 1–3 rocks on Cycle 1 and reached Cycle 2:*
-- **`Oracle-S2 + SmolVLA (10k)`:** `10/10` Cycle-2 failures (`100%`) were **`out_of_range_scatter`** (`0` sparse-pile stalls, `0` contamination). Retry cycles still lifted overall `>=1`-rock success from `70% → 75%`, confirming `return_to_home()` + explicit `policy.reset()` works cleanly when targets stay in-distribution.
-- **`BEV-S2 + SmolVLA (10k)`:** Our v2 `gated_fusion` BEV supervisor (with hopper-footprint masking so dumped rocks are never double-counted) achieved **`91.4%` S2 decision accuracy** with **`0` false loops (FP)** and `6` early-stop false negatives (`3` on Cycle 2 when only 1–2 scattered rocks remained).
-- **Stage 1 Verdict:** Separating `Oracle-S2` from `BEV-S2` proves that **System-1 out-of-distribution rock scatter** (boulders pushed `+25–40 cm` outside the `±12 cm` v1 training spawn box during Cycle 1)—*not* System-2 perception or sparse-pile hesitation—is the dominant bottleneck preventing zero-retrain 4/4 clearing. This gives a surgical prescription for Stage 2: collect targeted multi-cycle scattered-rock demonstrations using the inertial-undercut expert rather than scaling more Cycle-1 data.
+*Key Stage 1 → Stage 2 Takeaways:*
+- **Real Closed-Loop Multi-Cycle Recovery with Zero Forgetting:** Stage 2 unlocked the first autonomous **4/4 full clears (`0% → 10%`)** on both `Oracle-S2` and zero-GT `BEV-S2`, boosted mean rocks cleared **`+59%`** (`1.10 → 1.75`) under `Oracle-S2` and **`+83%`** (`0.90 → 1.65`) under `BEV-S2`, and **improved Cycle-1 reliability** (`>=1` rock: `75% → 80%` Oracle-S2, `60% → 75%` BEV-S2; `0` contamination) thanks to the 50/50 Cycle-1 replay mix and `float32` master weights + conservative `lr = 5e-5`.
+- **Why 4/4 Still Caps Near `10%` Under Pure RGB Action Chunking:** Even with `train_loss = 0.0035`, `10/10` remaining Oracle-S2 Cycle-2 failures remain `out_of_range_scatter`: a 3–4 cm lateral error from 50-step open-loop RGB chunking nudges an isolated 7 cm ellipsoid boulder instead of cleanly undercutting it. Bridging the gap toward the `85%` expert ceiling points directly to **explicit 3D target-coordinate conditioning** (feeding System-2 BEV's predicted remaining-rock `(x, y)` into System-1) + higher-recall 30-epoch BEV supervision.
 
 ---
 
@@ -249,6 +255,6 @@ To test clearing **all 4/4 target boulders** without gaming bucket geometry or t
 
 ## Future Work
 
-1. **Multi-Cycle Full-Pile Clearing — Stage 2 (Targeted Scattered-Rock Fine-Tuning):** Stage 1 zero-retrain diagnostics (`src/eval/multi_cycle_eval.py`) isolated `out_of_range_scatter` as `10/10` of Cycle-2 failures under `Oracle-S2 + SmolVLA`. Stage 2 will collect targeted multi-cycle scattered-rock & brisk inertial-undercut trajectories (covering rocks displaced up to `+45 cm` beyond the nominal pad) and fine-tune `SmolVLA` alongside BEV-S2 rock-voxel threshold calibration on the 30-epoch `naive_fusion`/`gated_fusion` model.
+1. **Goal-Conditioned 3D System-2 → System-1 Interface:** Stage 1 → Stage 2 proved that 50/50 scattered-rock fine-tuning lifts autonomous `BEV-S2 + SmolVLA` from `0% → 10%` 4/4 clear and `+83%` mean rocks (`0.90 → 1.65/4`), while exposing the precision ceiling of open-loop 50-step RGB chunking on single scattered 7 cm boulders. Next step: condition System-1 explicitly on System-2 BEV's predicted remaining-rock `(x, y)` centroid (and swap in the 30-epoch BEV model / calibrated `min_pad_voxels=2` threshold).
 2. **Model-Agnostic Baselines & Selective PEFT:** Benchmark `configs/smolvla_lora_augmented.yaml` (selective VLM LoRA `r=16` + full-rank Flow-Matching Action Expert) and non-language `configs/act_baseline.yaml` / `configs/diffusion_baseline.yaml` on the exact same splits.
 3. **Edge Quantization & Jetson Orin Deployment:** Measure layer-wise quantization sensitivity (INT8/INT4 on the VLM backbone vs. FP16/BF16 on the continuous Flow-Matching Action Expert), asynchronous chunking under injected inference latency, and a decoupled ROS2 Policy Server/Client.
