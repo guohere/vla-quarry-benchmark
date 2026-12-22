@@ -196,3 +196,47 @@ def test_bev_s2_supervisor_smoke_and_gt_voxel_calibration() -> None:
         assert gt_pad_voxels >= 12, f"Expected >=12 GT voxels for 4 rocks (~3+/rock), got {gt_pad_voxels}"
     finally:
         env.close()
+
+
+def test_stage2_collector_50_50_mix_and_yaml_config(tmp_path) -> None:
+    """Verify Stage 2 collector creates balanced Cycle-1 + scattered-rock dataset & valid YAML."""
+    from pathlib import Path
+
+    from src.data.collect_stage2_demos import collect_stage2_demonstrations
+    from src.train.train_policy import LocalQuarryTorchDataset, parse_args_with_yaml
+
+    summary = collect_stage2_demonstrations(
+        output_dir=tmp_path,
+        repo_id="local/test-stage2",
+        num_cycle1_episodes=2,
+        num_cleanup_episodes=2,
+        seed=2026,
+        backend="local",
+        use_videos=False,
+    )
+    assert summary["saved_cycle1_episodes"] == 2
+    assert summary["saved_cleanup_episodes"] == 2
+    assert summary["cleanup_ratio"] == 0.5
+    assert summary["total_frames"] > 200
+    assert summary["cleanup_scatter_cm"]["mean"] > 12.0, (
+        f"Expected realistic post-Cycle-1 scatter (>12 cm), got {summary['cleanup_scatter_cm']}"
+    )
+
+    # Confirm schema compatibility with LocalQuarryTorchDataset / SmolVLA loader
+    ds = LocalQuarryTorchDataset(Path(summary["dataset_root"]), chunk_size=50)
+    assert len(ds) == summary["total_frames"]
+    sample = ds[0]
+    assert sample["observation.images.overhead"].shape == (3, 256, 256)
+    assert sample["observation.images.cabin"].shape == (3, 256, 256)
+    assert sample["observation.state"].shape == (10,)
+    assert sample["action"].shape == (50, 5)
+
+    # Confirm Stage 2 YAML config loads cleanly with conservative continuation LR & bf16
+    args = parse_args_with_yaml(
+        argv=["--config", "configs/smolvla_stage2_multicycle.yaml", "--dry-run"]
+    )
+    assert args.policy_arch == "smolvla"
+    assert args.steps == 5000
+    assert args.lr == 5.0e-5
+    assert args.precision == "bf16"
+    assert args.augment_vision is True

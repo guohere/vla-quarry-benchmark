@@ -1,0 +1,16 @@
+# Stage 2 Continuation Fine-Tune: 50/50 Cycle-1 Replay + Scattered-Rock Inertial-Undercut Cleanup
+# Continue from v1.0 10k `smolvla_augmented/latest` with float32 master weights + bf16 AMP
+# and a conservative LR (5e-5) for 5,000 steps to avoid destabilizing Cycle-1 performance.
+policy_arch: smolvla
+run_name: smolvla_stage2_multicycle
+augment_vision: true
+use_lora: false
+batch_size: 32
+steps: 5000
+lr: 5.0e-5
+weight_decay: 1.0e-4
+warmup_steps: 250
+save_every: 2500
+log_every: 50
+precision: bf16
+seed: 2026

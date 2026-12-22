@@ -453,7 +453,8 @@ def train_policy(
             f"({peft_stats['trainable_pct']:.2f}%)"
         )
 
-    policy.to(device)
+    # Always keep float32 master weights (with bf16/fp16 AMP autocast) for stable continuation fine-tuning
+    policy.float().to(device)
     policy.train()
 
     delta_ts = adapter.get_delta_timestamps(policy.config, fps=fps)
