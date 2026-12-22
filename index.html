@@ -709,7 +709,7 @@
     .fill-rose { background: linear-gradient(90deg, #e11d48, #fb7185); }
     .fill-slate { background: linear-gradient(90deg, #475569, #64748b); }
 
-    /* ---- Figure Card ---- */
+    /* ---- Figure & Video Showcase Card ---- */
     .figure-card {
       background: var(--bg-card);
       border: 1px solid var(--border);
@@ -717,12 +717,22 @@
       padding: 14px;
       margin-bottom: 22px;
     }
-    .figure-card img {
+    .figure-card img,
+    .figure-card video {
       display: block;
       width: 100%;
       border-radius: 13px;
-      cursor: zoom-in;
       background: #0a0d14;
+    }
+    .figure-card img { cursor: zoom-in; }
+    .video-switch-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+      padding: 0 4px;
     }
     .figure-caption {
       font-size: 0.83rem;
@@ -1676,6 +1686,41 @@
         </div>
       </div>
 
+      <!-- 3-Way Synchronized Multi-Cycle Video Showcase -->
+      <div class="figure-card">
+        <div class="video-switch-head">
+          <div>
+            <strong style="font-size: 0.96rem; letter-spacing: -0.015em;">Live 3-Way Side-by-Side Rollouts (Exact Same Quarry Seed &amp; Prompt)</strong>
+            <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">
+              Compare <strong>Multi-Cycle Expert</strong> vs. <strong>Oracle-S2 3D Residual + SmolVLA</strong> vs. <strong>BEV-S2 3D Residual + SmolVLA (Zero GT)</strong> live at 2× speed.
+            </div>
+          </div>
+          <div class="tab-bar" id="mcVideoBar" style="margin-bottom: 0;">
+            <button class="tab-btn active" type="button"
+              data-video="assets/web/multicycle_3way_seed5217.mp4"
+              data-poster="assets/web/poster_mc_5217.jpg"
+              data-caption="<strong>Seed 5217 — All 4/4 Boulders Cleared vs. BEV Scatter Miss:</strong> Both <em>Multi-Cycle Expert</em> and <em>Oracle-S2 3D Residual + SmolVLA</em> clear all 4/4 red ore boulders cleanly in 2 cycles (zero contamination), while zero-GT <em>BEV-S2</em> clears 2/4 and misses the last 2 displaced boulders behind the pad."
+              data-chip="4/4 in 2 cycles vs. 2/4">
+              Seed 5217 · 4/4 Clear Contrast
+            </button>
+            <button class="tab-btn" type="button"
+              data-video="assets/web/multicycle_3way_seed5124.mp4"
+              data-poster="assets/web/poster_mc_5124.jpg"
+              data-caption="<strong>Seed 5124 — Hard Failure Modes Side-by-Side:</strong> Illustrates both real taxonomy failure modes on the exact same scene: runaway <code>out_of_range_scatter</code> (Expert 3/4, Oracle-S2 1/4) and System-2 <code>s2_early_stop</code> (BEV-S2 stops after Cycle 1 at 2/4 while 2 small grey rocks remain)."
+              data-chip="Scatter &amp; S2 Early-Stop">
+              Seed 5124 · Failure Modes
+            </button>
+          </div>
+        </div>
+        <video id="mcVideo" autoplay loop muted playsinline controls poster="assets/web/poster_mc_5217.jpg">
+          <source id="mcVideoSrc" src="assets/web/multicycle_3way_seed5217.mp4" type="video/mp4" />
+        </video>
+        <div class="figure-caption">
+          <span id="mcVideoCaption"><strong>Seed 5217 — All 4/4 Boulders Cleared vs. BEV Scatter Miss:</strong> Both <em>Multi-Cycle Expert</em> and <em>Oracle-S2 3D Residual + SmolVLA</em> clear all 4/4 red ore boulders cleanly in 2 cycles (zero contamination), while zero-GT <em>BEV-S2</em> clears 2/4 and misses the last 2 displaced boulders behind the pad.</span>
+          <span id="mcVideoChip" class="stat-chip">4/4 in 2 cycles vs. 2/4</span>
+        </div>
+      </div>
+
       <div class="table-card">
         <div class="table-title">
           <span>Complete Multi-Cycle Causal Factorization (Stage 1 → Stage 2 → Strategy 1 → Strategy 2a)</span>
@@ -2135,6 +2180,26 @@
         lightbox.setAttribute('aria-hidden', 'true');
       }
     });
+    // 7. v2.1 3-Way Multi-Cycle Video Switcher
+    const mcVideoBar = document.getElementById('mcVideoBar');
+    const mcVideo = document.getElementById('mcVideo');
+    const mcVideoSrc = document.getElementById('mcVideoSrc');
+    const mcVideoCaption = document.getElementById('mcVideoCaption');
+    const mcVideoChip = document.getElementById('mcVideoChip');
+    if (mcVideoBar && mcVideo && mcVideoSrc) {
+      mcVideoBar.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          mcVideoBar.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          mcVideo.poster = btn.dataset.poster;
+          mcVideoSrc.src = btn.dataset.video;
+          mcVideo.load();
+          mcVideo.play().catch(() => {});
+          mcVideoCaption.innerHTML = btn.dataset.caption;
+          mcVideoChip.textContent = btn.dataset.chip;
+        });
+      });
+    }
   </script>
 </body>
 </html>
