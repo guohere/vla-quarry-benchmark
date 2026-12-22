@@ -45,6 +45,44 @@ EVAL_WEATHER_CONDITIONS: Tuple[str, ...] = (
 )
 
 
+def _place_rock_bodies(
+    env: QuarryLoaderEnv,
+    qpos_addrs: Sequence[int],
+    positions_xyz: Sequence[Tuple[float, float, float]],
+) -> None:
+    """Place free-joint boulders cleanly at target world (x, y, z) with zero velocity."""
+    import mujoco
+
+    for addr, (x, y, z) in zip(qpos_addrs, positions_xyz):
+        env.data.qpos[addr : addr + 3] = [float(x), float(y), float(z)]
+        env.data.qpos[addr + 3 : addr + 7] = [1.0, 0.0, 0.0, 0.0]
+    env.data.qvel[:] = 0.0
+    mujoco.mj_forward(env.model, env.data)
+
+
+def _sample_pad_xy(rng: np.random.Generator, n: int) -> List[Tuple[float, float]]:
+    """Sample ``n`` realistic scattered boulder (x, y) coordinates on the quarry pad (excluding hoppers)."""
+    pts: List[Tuple[float, float]] = []
+    attempts = 0
+    while len(pts) < n and attempts < 200:
+        attempts += 1
+        x = float(rng.uniform(0.82, 1.66))
+        y = float(rng.uniform(-0.74, 0.74))
+        in_hopper = False
+        for hc in QuarryLoaderEnv.HOPPER_CENTERS.values():
+            if abs(x - float(hc[0])) <= 0.42 and abs(y - float(hc[1])) <= 0.42:
+                in_hopper = True
+                break
+        if in_hopper:
+            continue
+        if any(np.hypot(x - px, y - py) < 0.095 for px, py in pts):
+            continue
+        pts.append((x, y))
+    while len(pts) < n:
+        pts.append((float(rng.uniform(0.95, 1.55)), float(rng.uniform(-0.55, 0.55))))
+    return pts
+
+
 def collect_perception_dataset(
     output_dir: Path | str,
     num_episodes: int = 60,
@@ -54,6 +92,7 @@ def collect_perception_dataset(
     seed: int = 100,
     swap_piles: bool = True,
     pile_jitter: float = 0.14,
+    num_multicycle_scenes: int = 0,
 ) -> Dict[str, Any]:
     """Roll out the scripted expert and save synchronized multimodal 3D perception frames."""
     out_root = Path(output_dir)
@@ -166,6 +205,109 @@ def collect_perception_dataset(
                     settled_steps = 0
                 if truncated:
                     break
+
+        # Optional Gap-1 Multi-Cycle HOME_QPOS Inspection Scenes:
+        # Teaches BEV-S2 to localize 1-3 scattered boulders anywhere on the pad (x up to 1.66 m)
+        # and cleanly detect empty target pads (0 remaining, 4 in hopper -> 0 false loops).
+        if num_multicycle_scenes > 0:
+            mc_n_test = max(1, int(round(num_multicycle_scenes * test_ratio))) if num_multicycle_scenes >= 3 else 0
+            mc_n_val = max(1, int(round(num_multicycle_scenes * val_ratio))) if num_multicycle_scenes >= 3 else 0
+            mc_n_train = max(1, num_multicycle_scenes - mc_n_val - mc_n_test)
+
+            for mc_idx in range(num_multicycle_scenes):
+                if mc_idx < mc_n_train:
+                    split = "train"
+                elif mc_idx < mc_n_train + mc_n_val:
+                    split = "val"
+                else:
+                    split = "test"
+
+                sc_seed = seed + 90000 + mc_idx * 41
+                sc_rng = np.random.default_rng(sc_seed)
+                swapped = bool(swap_piles and (sc_rng.random() < 0.5))
+                env.reset(seed=sc_seed, options={"task": mc_idx % len(CANONICAL_TASKS), "perturb_mode": "clean"})
+
+                u = float(sc_rng.random())
+                if u < 0.20:
+                    # Clustered 4+4 Cycle-1 piles with wider jitter
+                    g_nom = env.RED_NOMINAL_XY if swapped else env.GREY_NOMINAL_XY
+                    r_nom = env.GREY_NOMINAL_XY if swapped else env.RED_NOMINAL_XY
+                    g_c = g_nom + sc_rng.uniform(-0.18, 0.18, size=2)
+                    r_c = r_nom + sc_rng.uniform(-0.18, 0.18, size=2)
+                    g_pos = [(g_c[0] + sc_rng.uniform(-0.08, 0.08), g_c[1] + sc_rng.uniform(-0.08, 0.08), 0.05) for _ in range(4)]
+                    r_pos = [(r_c[0] + sc_rng.uniform(-0.08, 0.08), r_c[1] + sc_rng.uniform(-0.08, 0.08), 0.05) for _ in range(4)]
+                elif u < 0.85:
+                    # Post-Cycle-1/2 scattered 1-3 remaining rocks for one material (dumped rocks in hopper)
+                    n_rem = int(sc_rng.integers(1, 4))
+                    hop_name = "left_hopper" if sc_rng.random() < 0.5 else "right_hopper"
+                    hc = env.HOPPER_CENTERS[hop_name]
+                    active_is_grey = bool(sc_rng.random() < 0.5)
+                    scattered = _sample_pad_xy(sc_rng, n_rem)
+                    dumped = [
+                        (float(hc[0]) + sc_rng.uniform(-0.08, 0.08), float(hc[1]) + sc_rng.uniform(-0.08, 0.08), 0.12 + 0.06 * k)
+                        for k in range(4 - n_rem)
+                    ]
+                    other_pts = _sample_pad_xy(sc_rng, 4)
+                    if active_is_grey:
+                        g_pos = [(x, y, 0.05) for x, y in scattered] + dumped
+                        r_pos = [(x, y, 0.05) for x, y in other_pts]
+                    else:
+                        r_pos = [(x, y, 0.05) for x, y in scattered] + dumped
+                        g_pos = [(x, y, 0.05) for x, y in other_pts]
+                else:
+                    # Empty-pad cleared case: all 4 of one material in hopper, other material on pad
+                    hop_name = "left_hopper" if sc_rng.random() < 0.5 else "right_hopper"
+                    hc = env.HOPPER_CENTERS[hop_name]
+                    cleared_grey = bool(sc_rng.random() < 0.5)
+                    dumped_4 = [
+                        (float(hc[0]) + sc_rng.uniform(-0.08, 0.08), float(hc[1]) + sc_rng.uniform(-0.08, 0.08), 0.12 + 0.06 * k)
+                        for k in range(4)
+                    ]
+                    other_pts = _sample_pad_xy(sc_rng, 4)
+                    if cleared_grey:
+                        g_pos = dumped_4
+                        r_pos = [(x, y, 0.05) for x, y in other_pts]
+                    else:
+                        r_pos = dumped_4
+                        g_pos = [(x, y, 0.05) for x, y in other_pts]
+
+                _place_rock_bodies(env, env._grey_qpos_addrs, g_pos)
+                _place_rock_bodies(env, env._red_qpos_addrs, r_pos)
+
+                pkt_clean = suite.capture(
+                    env,
+                    weather_mode="clean",
+                    rng=np.random.default_rng(sc_seed + 11),
+                    include_depth=False,
+                    include_gt=True,
+                )
+                lidar_dust = suite.simulate_lidar(
+                    env.data, weather_mode="dense_dust", severity=1.0, rng=np.random.default_rng(sc_seed + 17)
+                )
+                radar_dust = suite.simulate_radar(
+                    env.data, weather_mode="dense_dust", severity=1.0, rng=np.random.default_rng(sc_seed + 31)
+                )
+
+                fname = f"mc{mc_idx:04d}_home.npz"
+                np.savez_compressed(
+                    frames_dir / fname,
+                    overhead_rgb=pkt_clean["cameras"]["overhead"]["rgb"],
+                    cabin_rgb=pkt_clean["cameras"]["cabin"]["rgb"],
+                    overhead_K=pkt_clean["cameras"]["overhead"]["K"],
+                    overhead_T_w2c=pkt_clean["cameras"]["overhead"]["T_world_to_cam"],
+                    cabin_K=pkt_clean["cameras"]["cabin"]["K"],
+                    cabin_T_w2c=pkt_clean["cameras"]["cabin"]["T_world_to_cam"],
+                    lidar_clean=pkt_clean["lidar"]["points"],
+                    lidar_dust=lidar_dust["points"],
+                    radar_clean=pkt_clean["radar"]["points"],
+                    radar_dust=radar_dust["points"],
+                    occupancy_3d=pkt_clean["ground_truth"]["occupancy_3d"],
+                    boxes_3d=pkt_clean["ground_truth"]["boxes_3d"],
+                    state=pkt_clean["state"],
+                    swapped=np.uint8(1 if swapped else 0),
+                )
+                splits[split].append(fname)
+                frame_counter += 1
     finally:
         env.close()
 
@@ -352,6 +494,12 @@ def main() -> None:
     parser.add_argument("--frame-stride", type=int, default=5)
     parser.add_argument("--seed", type=int, default=100)
     parser.add_argument("--no-swap-piles", action="store_true", help="Keep piles on fixed sides.")
+    parser.add_argument(
+        "--num-multicycle-scenes",
+        type=int,
+        default=0,
+        help="Optional extra HOME_QPOS scattered/empty multi-cycle pad-inspection scenes.",
+    )
     args = parser.parse_args()
 
     manifest = collect_perception_dataset(
@@ -360,6 +508,7 @@ def main() -> None:
         frame_stride=args.frame_stride,
         seed=args.seed,
         swap_piles=not args.no_swap_piles,
+        num_multicycle_scenes=args.num_multicycle_scenes,
     )
     print(
         f"[perception.dataset] Collected {manifest['total_frames']} frames "

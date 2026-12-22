@@ -312,3 +312,31 @@ def test_s2_dig_residual_fades_to_zero_and_rescues_scattered_boulder() -> None:
         assert st2["contamination_count"] == 0
     finally:
         env.close()
+
+
+def test_multicycle_perception_scenes_and_soft_centroid(tmp_path) -> None:
+    """Verify Gap-1 scattered-rock BEV dataset collection and soft sub-voxel centroid decoding."""
+    from src.perception.bev_fusion import decode_bev_predictions
+    from src.perception.dataset import collect_perception_dataset
+
+    manifest = collect_perception_dataset(
+        output_dir=tmp_path,
+        num_episodes=1,
+        frame_stride=20,
+        seed=123,
+        num_multicycle_scenes=6,
+    )
+    assert manifest["total_frames"] >= 7
+    mc_files = [f for f in (tmp_path / "frames").glob("mc*_home.npz")]
+    assert len(mc_files) == 6
+
+    # Verify decode_bev_predictions returns soft occ_probs_rock matching (2, Z, H, W)
+    grid = BEVGridSpec()
+    occ_logits = np.full((7, grid.nz, grid.ny, grid.nx), -5.0, dtype=np.float32)
+    occ_logits[0] = 2.0  # empty background
+    occ_logits[CLASS_GREY_ROCK, 1, 40, 42] = 3.0  # crisp grey rock peak
+    hm_logits = np.full((5, grid.ny, grid.nx), -4.0, dtype=np.float32)
+    box_reg = np.zeros((5, 6, grid.ny, grid.nx), dtype=np.float32)
+    pred = decode_bev_predictions(occ_logits, hm_logits, box_reg, grid)
+    assert pred["occ_probs_rock"].shape == (2, grid.nz, grid.ny, grid.nx)
+    assert pred["occ_probs_rock"][0, 1, 40, 42] > 0.70

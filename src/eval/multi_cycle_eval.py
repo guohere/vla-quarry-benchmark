@@ -149,6 +149,8 @@ class BEVSystem2Supervisor(BaseSystem2Supervisor):
         min_pad_voxels: int = 3,
         min_heatmap_score: float = 0.35,
         use_heatmap_fallback: bool = False,
+        use_soft_centroid: bool = True,
+        min_pad_prob_mass: float = 1.25,
         device: Optional[str] = None,
     ) -> None:
         from src.perception.bev_vla_bridge import BEVPerceptionWrapper
@@ -165,6 +167,8 @@ class BEVSystem2Supervisor(BaseSystem2Supervisor):
         self.min_pad_voxels = int(min_pad_voxels)
         self.min_heatmap_score = float(min_heatmap_score)
         self.use_heatmap_fallback = bool(use_heatmap_fallback)
+        self.use_soft_centroid = bool(use_soft_centroid)
+        self.min_pad_prob_mass = float(min_pad_prob_mass)
 
     def check_pad(
         self,
@@ -197,6 +201,17 @@ class BEVSystem2Supervisor(BaseSystem2Supervisor):
         pad_voxels = int(np.sum((occ_3d == target_cls) & self.pad_mask[None, :, :]))
         pad_bev_cells = int(np.sum((bev_sem == target_cls) & self.pad_mask))
 
+        # Soft per-voxel rock probability mass on the hopper-masked pad (rescues small 7 cm boulders)
+        occ_probs_rock = pred.get("occ_probs_rock")
+        pad_prob_mass = 0.0
+        soft_cell_weights: Optional[np.ndarray] = None
+        if occ_probs_rock is not None:
+            p_target = occ_probs_rock[det_idx]  # (16, 64, 64)
+            p_masked = np.where((p_target >= 0.15) & self.pad_mask[None, :, :], p_target, 0.0)
+            pad_prob_mass = float(np.sum(p_masked))
+            # Squared probability weights sharpen sub-voxel local centroids against background bleed
+            soft_cell_weights = np.sum(p_masked * p_masked, axis=0)  # (64, 64)
+
         # Check whether the CenterPoint detection peak also lies on the pad
         peak_score = float(pred["scores"][det_idx])
         peak_xy = pred["centers"][det_idx, :2]
@@ -207,18 +222,22 @@ class BEVSystem2Supervisor(BaseSystem2Supervisor):
         pad_hm_score = peak_score if peak_on_pad else 0.0
 
         has_voxels = pad_voxels >= self.min_pad_voxels
+        has_soft = self.use_soft_centroid and (pad_prob_mass >= self.min_pad_prob_mass)
         has_hm = self.use_heatmap_fallback and (pad_hm_score >= self.min_heatmap_score)
-        rocks_remaining = bool(has_voxels or has_hm)
+        rocks_remaining = bool(has_voxels or has_soft or has_hm)
 
         # Extract predicted metric 3D (x, y) target cluster centroid purely from BEV (zero GT!)
         target_xy: Optional[Tuple[float, float]] = None
         if rocks_remaining:
-            vox_per_cell = np.sum((occ_3d == target_cls) & self.pad_mask[None, :, :], axis=0)
-            ys_idx, xs_idx = np.nonzero(vox_per_cell > 0)
+            if self.use_soft_centroid and soft_cell_weights is not None and float(soft_cell_weights.max()) > 1e-4:
+                cell_wts = soft_cell_weights
+            else:
+                cell_wts = np.sum((occ_3d == target_cls) & self.pad_mask[None, :, :], axis=0).astype(np.float64)
+            ys_idx, xs_idx = np.nonzero(cell_wts > 1e-4)
             if xs_idx.size > 0:
                 xs_grid, ys_grid, _ = self.grid.voxel_centers()
                 pts = np.stack([xs_grid[xs_idx], ys_grid[ys_idx]], axis=1)  # (K, 2)
-                wts = vox_per_cell[ys_idx, xs_idx].astype(np.float64)
+                wts = cell_wts[ys_idx, xs_idx].astype(np.float64)
                 # Densest local cluster within one bucket width (0.22 m) so we never aim between rocks
                 dists = np.linalg.norm(pts[:, None, :] - pts[None, :, :], axis=-1)
                 nominal = (
@@ -249,7 +268,7 @@ class BEVSystem2Supervisor(BaseSystem2Supervisor):
 
         reason = (
             f"bev_pad_voxels={pad_voxels}(thr={self.min_pad_voxels}),"
-            f"pad_cells={pad_bev_cells},hm={pad_hm_score:.2f}"
+            f"soft_mass={pad_prob_mass:.2f},pad_cells={pad_bev_cells},hm={pad_hm_score:.2f}"
         )
         return SupervisorDecision(
             rocks_remaining=rocks_remaining,
@@ -906,11 +925,27 @@ def main() -> None:
     parser.add_argument("--bev-checkpoint", type=Path, default=None, help="v2 BEV gated_fusion best.pt.")
     parser.add_argument("--bev-onnx", type=Path, default=None, help="Optional v2 BEV ONNX engine.")
     parser.add_argument("--min-pad-voxels", type=int, default=3, help="BEV-S2 min rock voxels on pad.")
+    parser.add_argument(
+        "--min-pad-prob-mass",
+        type=float,
+        default=1.25,
+        help="BEV-S2 min soft rock probability mass on pad when soft centroids are enabled.",
+    )
+    parser.add_argument(
+        "--no-soft-centroid",
+        action="store_true",
+        help="Disable soft-probability sub-voxel centroids (revert to hard argmax voxels).",
+    )
     parser.add_argument("--n-action-steps", type=int, default=None, help="Optional SmolVLA n_action_steps.")
     parser.add_argument(
         "--use-s2-residual",
         action="store_true",
         help="Enable Strategy 2a: zero-retrain System-2 3D (x, y) dig-phase residual steering.",
+    )
+    parser.add_argument(
+        "--skip-oracle",
+        action="store_true",
+        help="Skip Oracle-S2 rollout and evaluate BEV-S2 only (faster Gap-1 BEV iteration).",
     )
     args = parser.parse_args()
 
@@ -941,19 +976,20 @@ def main() -> None:
             n_action_steps=args.n_action_steps,
         )
         res_tag = " 3D Residual" if args.use_s2_residual else ""
-        oracle_vla_summary = evaluate_configuration(
-            label=f"Oracle-S2{res_tag} + SmolVLA ({args.weather_mode})",
-            runner=vla_runner,
-            supervisor=OracleSystem2Supervisor(),
-            num_episodes=args.num_episodes,
-            seed=args.seed,
-            max_cycles=args.max_cycles,
-            max_steps_per_cycle=args.max_steps_per_cycle,
-            weather_mode=args.weather_mode,
-            render_cameras=True,
-            use_s2_residual=args.use_s2_residual,
-        )
-        summaries.append(oracle_vla_summary)
+        if not args.skip_oracle:
+            oracle_vla_summary = evaluate_configuration(
+                label=f"Oracle-S2{res_tag} + SmolVLA ({args.weather_mode})",
+                runner=vla_runner,
+                supervisor=OracleSystem2Supervisor(),
+                num_episodes=args.num_episodes,
+                seed=args.seed,
+                max_cycles=args.max_cycles,
+                max_steps_per_cycle=args.max_steps_per_cycle,
+                weather_mode=args.weather_mode,
+                render_cameras=True,
+                use_s2_residual=args.use_s2_residual,
+            )
+            summaries.append(oracle_vla_summary)
 
         if args.bev_checkpoint is not None or args.bev_onnx is not None:
             tmp_env = QuarryLoaderEnv(control_hz=10, max_steps=100, render_cameras=True)
@@ -962,6 +998,8 @@ def main() -> None:
                 bev_checkpoint=args.bev_checkpoint,
                 bev_onnx=args.bev_onnx,
                 min_pad_voxels=args.min_pad_voxels,
+                use_soft_centroid=not args.no_soft_centroid,
+                min_pad_prob_mass=args.min_pad_prob_mass,
             )
             tmp_env.close()
 

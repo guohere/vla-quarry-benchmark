@@ -599,6 +599,18 @@ def decode_bev_predictions(
     """Decode single-frame numpy outputs from PyTorch or ONNX/TRT into metric 3D predictions."""
     occ_pred = np.argmax(occ_logits, axis=0).astype(np.uint8)  # (16, 64, 64)
 
+    # Soft per-class probabilities for the two target rock classes (enables continuous sub-voxel centroids)
+    logits_shift = occ_logits.astype(np.float32) - np.max(occ_logits, axis=0, keepdims=True)
+    exp_l = np.exp(np.clip(logits_shift, -30.0, 0.0))
+    denom = np.sum(exp_l, axis=0, keepdims=True) + 1e-8
+    occ_probs_rock = np.stack(
+        [
+            (exp_l[CLASS_GREY_ROCK] / denom[0]).astype(np.float32),
+            (exp_l[CLASS_RED_ORE] / denom[0]).astype(np.float32),
+        ],
+        axis=0,
+    )  # (2, 16, 64, 64)
+
     # Top-down BEV semantic projection (same priority convention as GT)
     bev_pred = np.zeros(grid.shape_yx, dtype=np.uint8)
     for cls_id in (
@@ -633,6 +645,7 @@ def decode_bev_predictions(
 
     out: Dict[str, Any] = {
         "occupancy_3d": occ_pred,
+        "occ_probs_rock": occ_probs_rock,
         "bev_semantic": bev_pred,
         "boxes_3d": boxes,
         "scores": scores,
