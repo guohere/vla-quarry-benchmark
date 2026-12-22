@@ -1,5 +1,7 @@
 # VLA Quarry Benchmark — Language-Conditioned Earthmoving & Material Sorting with SmolVLA
 
+> **Interactive Project Showcase:** [`https://guohere.github.io/vla-quarry-benchmark/`](https://guohere.github.io/vla-quarry-benchmark/) · **Hugging Face Hub:** [`deepfakehiddenlayer/vla-quarry-smolvla`](https://huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla) · **Technical Blog:** [`docs/TECHNICAL_BLOG.md`](docs/TECHNICAL_BLOG.md)
+
 An end-to-end **Vision-Language-Action (VLA)** robotics benchmark built with **MuJoCo** and **Hugging Face LeRobot (`lerobot/smolvla_base`)**. A simulated 5-DoF articulated quarry loader perceives a worksite through dual RGB cameras (`overhead_cam` and `cabin_cam`) plus 10-D proprioception and executes continuous hydraulic-style joint control conditioned on natural-language instructions.
 
 ---
