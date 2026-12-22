@@ -340,3 +340,51 @@ def test_multicycle_perception_scenes_and_soft_centroid(tmp_path) -> None:
     pred = decode_bev_predictions(occ_logits, hm_logits, box_reg, grid)
     assert pred["occ_probs_rock"].shape == (2, grid.nz, grid.ny, grid.nx)
     assert pred["occ_probs_rock"][0, 1, 40, 42] > 0.70
+
+
+def test_adverse_weather_propagation_and_s2_gate_logging() -> None:
+    """Verify both System-1 RGB cameras and System-2 sensors degrade together under adverse weather,
+    and that gated_fusion mean reliability weights (w_cam, w_lidar, w_radar) are logged cleanly."""
+    env = QuarryLoaderEnv(control_hz=10, max_steps=300, render_cameras=True)
+    try:
+        obs_clean, _ = env.reset(seed=5000, options={"task": 0, "perturb_mode": "clean"})
+        obs_dust, _ = env.reset(seed=5000, options={"task": 0, "perturb_mode": "dense_dust"})
+        obs_dark, _ = env.reset(seed=5000, options={"task": 0, "perturb_mode": "dust_low_light"})
+
+        # System-1 cameras must genuinely degrade under adverse weather (zero clean-camera cheating)
+        diff_dust = float(np.abs(obs_clean["observation.images.overhead"].astype(float) - obs_dust["observation.images.overhead"].astype(float)).mean())
+        diff_dark = float(np.abs(obs_clean["observation.images.cabin"].astype(float) - obs_dark["observation.images.cabin"].astype(float)).mean())
+        assert diff_dust > 15.0, f"Expected strong dense_dust RGB shift, got {diff_dust:.2f}"
+        assert diff_dark > 20.0, f"Expected strong dust_low_light RGB shift, got {diff_dark:.2f}"
+
+        sup = BEVSystem2Supervisor(env=env, bev_checkpoint=None, min_pad_voxels=2, device="cpu")
+        res = run_multi_cycle_episode(
+            env=env,
+            runner=ExpertPolicyRunner(name="Expert"),
+            supervisor=sup,
+            seed=5000,
+            task_id=0,
+            max_cycles=1,
+            max_steps_per_cycle=5,
+            weather_mode="dust_low_light",
+        )
+        assert res.weather_mode == "dust_low_light"
+        assert set(res.mean_s2_reliability.keys()) == {"camera", "lidar", "radar"}
+        assert abs(sum(res.mean_s2_reliability.values()) - 1.0) < 0.02
+
+        summary = evaluate_configuration(
+            label="BEV-S2 Weather Smoke (dust_low_light)",
+            runner=ExpertPolicyRunner(name="Expert"),
+            supervisor=sup,
+            num_episodes=1,
+            seed=5000,
+            max_cycles=1,
+            max_steps_per_cycle=5,
+            weather_mode="dust_low_light",
+            render_cameras=True,
+        )
+        assert set(summary["mean_s2_reliability"].keys()) == {"camera", "lidar", "radar"}
+        md = format_stage1_markdown([summary])
+        assert "Gate (Cam / Lid / Rad)" in md
+    finally:
+        env.close()

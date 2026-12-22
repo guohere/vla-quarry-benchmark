@@ -62,6 +62,7 @@ class SupervisorDecision:
     pad_bev_cells: int = -1
     pad_heatmap_score: float = -1.0
     latency_ms: float = 0.0
+    mean_reliability: Optional[Dict[str, float]] = None
     reason: str = ""
 
 
@@ -279,6 +280,7 @@ class BEVSystem2Supervisor(BaseSystem2Supervisor):
             pad_bev_cells=pad_bev_cells,
             pad_heatmap_score=pad_hm_score,
             latency_ms=lat_ms,
+            mean_reliability=pred.get("mean_reliability"),
             reason=reason,
         )
 
@@ -527,6 +529,7 @@ class MultiCycleEpisodeResult:
     cycle2_bucket_travel_m: float
     mean_s2_latency_ms: float
     mean_s1_latency_ms: float
+    mean_s2_reliability: Dict[str, float] = field(default_factory=dict)
     cycles: List[CycleTrace] = field(default_factory=list)
 
 
@@ -554,6 +557,7 @@ def run_multi_cycle_episode(
     cycles: List[CycleTrace] = []
     s1_latencies: List[float] = []
     s2_latencies: List[float] = []
+    s2_reliabilities: List[Dict[str, float]] = []
     s2_early_stopped = False
     s2_false_loop_count = 0
     s2_total_checks = 0
@@ -564,6 +568,8 @@ def run_multi_cycle_episode(
         # Step 1: System-2 inspects unoccluded quarry pad from HOME_QPOS
         decision = supervisor.check_pad(env, weather_mode=weather_mode, rng=s2_rng)
         s2_latencies.append(decision.latency_ms)
+        if decision.mean_reliability:
+            s2_reliabilities.append(decision.mean_reliability)
         s2_total_checks += 1
 
         true_has_remaining = decision.true_remaining_count > 0
@@ -720,6 +726,13 @@ def run_multi_cycle_episode(
                     f"bucket_travel={cycle2_bucket_travel_m:.2f}m)."
                 )
 
+    mean_s2_rel: Dict[str, float] = {}
+    if s2_reliabilities:
+        mean_s2_rel = {
+            k: round(float(np.mean([r[k] for r in s2_reliabilities if k in r])), 3)
+            for k in ("camera", "lidar", "radar")
+        }
+
     return MultiCycleEpisodeResult(
         episode_index=episode_index,
         seed=seed,
@@ -743,6 +756,7 @@ def run_multi_cycle_episode(
         cycle2_bucket_travel_m=round(cycle2_bucket_travel_m, 3),
         mean_s2_latency_ms=round(float(np.mean(s2_latencies)) if s2_latencies else 0.0, 2),
         mean_s1_latency_ms=round(float(np.mean(s1_latencies)) if s1_latencies else 0.0, 2),
+        mean_s2_reliability=mean_s2_rel,
         cycles=cycles,
     )
 
@@ -780,8 +794,19 @@ def summarize_multi_cycle_results(
     reached_c2 = [e for e in episodes if len(e.cycles) >= 1 and 1 <= e.cycles[0].rocks_after <= 3]
     c2_counts = Counter(e.failure_category for e in reached_c2)
 
+    rel_eps = [e.mean_s2_reliability for e in episodes if e.mean_s2_reliability]
+    mean_s2_rel = (
+        {
+            k: round(float(np.mean([r[k] for r in rel_eps if k in r])), 3)
+            for k in ("camera", "lidar", "radar")
+        }
+        if rel_eps
+        else {}
+    )
+
     return {
         "label": label,
+        "weather_mode": episodes[0].weather_mode if episodes else "clean",
         "num_episodes": len(episodes),
         "clear_4of4_rate_pct": round(100.0 * n_4of4 / n, 1),
         "any_rock_success_pct": round(100.0 * n_any / n, 1),
@@ -793,6 +818,7 @@ def summarize_multi_cycle_results(
         "s2_false_loops_fp": int(s2_fp),
         "mean_s2_latency_ms": round(float(np.mean([e.mean_s2_latency_ms for e in episodes])), 2),
         "mean_s1_latency_ms": round(float(np.mean([e.mean_s1_latency_ms for e in episodes])), 2),
+        "mean_s2_reliability": mean_s2_rel,
         "failure_taxonomy": taxonomy,
         "reached_cycle2_count": len(reached_c2),
         "cycle2_breakdown": {
@@ -813,15 +839,21 @@ def format_stage1_markdown(summaries: List[Dict[str, Any]]) -> str:
         "",
         "## 1. Overall Multi-Cycle Clearing Performance",
         "",
-        "| System Configuration | 4/4 Full Clear (%) | >=1 Rock Success (%) | Mean Rocks (/4) | Mean Cycles | S2 Acc (%) | S2 Early-Stop (FN) | S2 False-Loop (FP) |",
+        "| System Configuration | 4/4 Full Clear (%) | >=1 Rock Success (%) | Mean Rocks (/4) | Mean Cycles | S2 Acc (%) | S2 FN / FP | Gate (Cam / Lid / Rad) |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for s in summaries:
+        rel = s.get("mean_s2_reliability") or {}
+        rel_str = (
+            f"{rel['camera']:.3f} / {rel['lidar']:.3f} / {rel['radar']:.3f}"
+            if all(k in rel for k in ("camera", "lidar", "radar"))
+            else "—"
+        )
         lines.append(
             f"| **{s['label']}** | **{s['clear_4of4_rate_pct']:.1f}%** | "
             f"{s['any_rock_success_pct']:.1f}% | {s['mean_rocks_cleared']:.2f} / 4.00 | "
             f"{s['mean_cycles_all']:.2f} | {s['s2_accuracy_pct']:.1f}% | "
-            f"{s['s2_early_stops_fn']} | {s['s2_false_loops_fp']} |"
+            f"{s['s2_early_stops_fn']} / {s['s2_false_loops_fp']} | {rel_str} |"
         )
 
     lines.extend(
@@ -920,6 +952,13 @@ def main() -> None:
     parser.add_argument("--max-cycles", type=int, default=4)
     parser.add_argument("--max-steps-per-cycle", type=int, default=220)
     parser.add_argument("--weather-mode", type=str, default="clean")
+    parser.add_argument(
+        "--weather-modes",
+        type=str,
+        nargs="+",
+        default=None,
+        help="Optional list of weather regimes to sweep sequentially (overrides --weather-mode).",
+    )
     parser.add_argument("--run-expert", action="store_true", help="Evaluate Multi-Cycle Scripted Expert.")
     parser.add_argument("--vla-checkpoint", type=Path, default=None, help="SmolVLA 10k checkpoint dir.")
     parser.add_argument("--bev-checkpoint", type=Path, default=None, help="v2 BEV gated_fusion best.pt.")
@@ -953,6 +992,8 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     summaries: List[Dict[str, Any]] = []
 
+    weather_list = list(args.weather_modes) if args.weather_modes else [args.weather_mode]
+
     # 1. Multi-cycle Scripted Expert baseline (fast, verifies 4/4 physics feasibility)
     if args.run_expert or args.vla_checkpoint is None:
         expert_summary = evaluate_configuration(
@@ -963,12 +1004,12 @@ def main() -> None:
             seed=args.seed,
             max_cycles=args.max_cycles,
             max_steps_per_cycle=args.max_steps_per_cycle,
-            weather_mode=args.weather_mode,
+            weather_mode=weather_list[0],
             render_cameras=False,
         )
         summaries.append(expert_summary)
 
-    # 2. Oracle-S2 + SmolVLA and BEV-S2 + SmolVLA on identical seeds
+    # 2. Oracle-S2 + SmolVLA and BEV-S2 + SmolVLA across requested weather regimes
     if args.vla_checkpoint is not None:
         vla_runner = SmolVLARunner(
             args.vla_checkpoint,
@@ -976,21 +1017,7 @@ def main() -> None:
             n_action_steps=args.n_action_steps,
         )
         res_tag = " 3D Residual" if args.use_s2_residual else ""
-        if not args.skip_oracle:
-            oracle_vla_summary = evaluate_configuration(
-                label=f"Oracle-S2{res_tag} + SmolVLA ({args.weather_mode})",
-                runner=vla_runner,
-                supervisor=OracleSystem2Supervisor(),
-                num_episodes=args.num_episodes,
-                seed=args.seed,
-                max_cycles=args.max_cycles,
-                max_steps_per_cycle=args.max_steps_per_cycle,
-                weather_mode=args.weather_mode,
-                render_cameras=True,
-                use_s2_residual=args.use_s2_residual,
-            )
-            summaries.append(oracle_vla_summary)
-
+        bev_sup: Optional[BEVSystem2Supervisor] = None
         if args.bev_checkpoint is not None or args.bev_onnx is not None:
             tmp_env = QuarryLoaderEnv(control_hz=10, max_steps=100, render_cameras=True)
             bev_sup = BEVSystem2Supervisor(
@@ -1003,19 +1030,36 @@ def main() -> None:
             )
             tmp_env.close()
 
-            bev_vla_summary = evaluate_configuration(
-                label=f"BEV-S2{res_tag} + SmolVLA ({args.weather_mode})",
-                runner=vla_runner,
-                supervisor=bev_sup,
-                num_episodes=args.num_episodes,
-                seed=args.seed,
-                max_cycles=args.max_cycles,
-                max_steps_per_cycle=args.max_steps_per_cycle,
-                weather_mode=args.weather_mode,
-                render_cameras=True,
-                use_s2_residual=args.use_s2_residual,
-            )
-            summaries.append(bev_vla_summary)
+        for w_mode in weather_list:
+            if not args.skip_oracle:
+                oracle_vla_summary = evaluate_configuration(
+                    label=f"Oracle-S2{res_tag} + SmolVLA ({w_mode})",
+                    runner=vla_runner,
+                    supervisor=OracleSystem2Supervisor(),
+                    num_episodes=args.num_episodes,
+                    seed=args.seed,
+                    max_cycles=args.max_cycles,
+                    max_steps_per_cycle=args.max_steps_per_cycle,
+                    weather_mode=w_mode,
+                    render_cameras=True,
+                    use_s2_residual=args.use_s2_residual,
+                )
+                summaries.append(oracle_vla_summary)
+
+            if bev_sup is not None:
+                bev_vla_summary = evaluate_configuration(
+                    label=f"BEV-S2{res_tag} + SmolVLA ({w_mode})",
+                    runner=vla_runner,
+                    supervisor=bev_sup,
+                    num_episodes=args.num_episodes,
+                    seed=args.seed,
+                    max_cycles=args.max_cycles,
+                    max_steps_per_cycle=args.max_steps_per_cycle,
+                    weather_mode=w_mode,
+                    render_cameras=True,
+                    use_s2_residual=args.use_s2_residual,
+                )
+                summaries.append(bev_vla_summary)
 
     md_report = format_stage1_markdown(summaries)
     (out_dir / "stage1_diagnostic.json").write_text(json.dumps(summaries, indent=2), encoding="utf-8")
