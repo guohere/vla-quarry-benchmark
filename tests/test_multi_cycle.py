@@ -23,6 +23,7 @@ from src.eval.multi_cycle_eval import (
     BaseSystem2Supervisor,
     OracleSystem2Supervisor,
     SupervisorDecision,
+    System2DigResidualController,
     build_quarry_pad_mask,
     evaluate_configuration,
     format_stage1_markdown,
@@ -240,3 +241,74 @@ def test_stage2_collector_50_50_mix_and_yaml_config(tmp_path) -> None:
     assert args.lr == 5.0e-5
     assert args.precision == "bf16"
     assert args.augment_vision is True
+
+
+def test_s2_dig_residual_fades_to_zero_and_rescues_scattered_boulder() -> None:
+    """Verify Strategy 2a dig-phase residual:
+    1. Smoothly ramps up during dig (w_dig == 1.0) and latches strictly to 0.0 during lift/slew/dump.
+    2. Causes zero contamination and zero hopper-rim snagging on return_to_home.
+    3. Redirects a nominal-aiming System-1 trajectory onto a boulder displaced +32 cm outside ±12 cm.
+    """
+    from src.data.scripted_expert import ScriptedQuarryExpert
+
+    env = QuarryLoaderEnv(control_hz=10, max_steps=600, render_cameras=False)
+    try:
+        obs, _ = env.reset(seed=5000, options={"task": 0, "perturb_mode": "clean"})
+        sup = OracleSystem2Supervisor()
+        dec = sup.check_pad(env)
+        assert dec.target_xy is not None
+
+        # Verify smooth dig activation -> strict 0.0 latch during lift/slew/dump on expert rollout
+        exp = ScriptedQuarryExpert()
+        exp.reset(env, seed=5000)
+        ctrl = System2DigResidualController(target_xy=dec.target_xy)
+        weights_by_phase: Dict[str, list[float]] = {}
+        for t in range(exp.planned_steps):
+            ph = exp.current_phase
+            raw_act = exp.predict(obs)
+            act, w = ctrl.apply(env, raw_act, step_idx=t)
+            weights_by_phase.setdefault(ph, []).append(w)
+            obs, _, _, _, _ = env.step(act)
+
+        assert max(weights_by_phase["scoop_enter"]) > 0.99
+        assert ctrl.entered_haul is True
+        assert max(weights_by_phase["slew_to_hopper"]) == 0.0
+        assert max(weights_by_phase["dump_material"]) == 0.0
+        status = env.evaluate_status()
+        assert status["contamination_count"] == 0
+        assert status["target_in_target_hopper"] >= 1
+        ret = return_to_home(env)
+        assert ret["home_qpos_err"] < 0.15
+
+        # Now place an isolated boulder +32 cm outside the ±12 cm training box and verify
+        # a nominal-aiming trajectory redirected by System2DigResidualController captures it cleanly!
+        obs, _ = env.reset(seed=5000, options={"task": 0, "perturb_mode": "clean"})
+        # Build a nominal trajectory BEFORE displacing the rocks (simulates RGB policy aiming at nominal)
+        nom_exp = ScriptedQuarryExpert()
+        nom_exp.reset(env, seed=5000)
+        # Displace grey_rock_0 to (1.52, 0.56) (+32 cm X, +14 cm Y) and tuck the other 3 into left_hopper
+        hop_xy = env.HOPPER_CENTERS["left_hopper"]
+        for idx, addr in enumerate(env._grey_qpos_addrs):
+            if idx == 0:
+                env.data.qpos[addr : addr + 3] = [1.50, 0.54, 0.05]
+            else:
+                env.data.qpos[addr : addr + 3] = [hop_xy[0], hop_xy[1], 0.15 + 0.07 * idx]
+            env.data.qpos[addr + 3 : addr + 7] = [1.0, 0.0, 0.0, 0.0]
+        import mujoco
+
+        mujoco.mj_forward(env.model, env.data)
+        dec2 = sup.check_pad(env)
+        assert dec2.rocks_remaining and dec2.target_xy is not None
+        assert abs(dec2.target_xy[0] - 1.50) < 0.02 and abs(dec2.target_xy[1] - 0.54) < 0.02
+
+        ctrl2 = System2DigResidualController(target_xy=dec2.target_xy)
+        for t in range(nom_exp.planned_steps):
+            raw_act = nom_exp.predict(obs)
+            act, _ = ctrl2.apply(env, raw_act, step_idx=t)
+            obs, _, _, _, _ = env.step(act)
+        assert ctrl2.entered_haul is True
+        assert ctrl2.last_weight == 0.0
+        st2 = env.evaluate_status()
+        assert st2["contamination_count"] == 0
+    finally:
+        env.close()

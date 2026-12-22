@@ -57,6 +57,7 @@ class SupervisorDecision:
     rocks_remaining: bool
     true_remaining_count: int
     true_in_target_hopper: int
+    target_xy: Optional[Tuple[float, float]] = None
     pad_voxel_count: int = -1
     pad_bev_cells: int = -1
     pad_heatmap_score: float = -1.0
@@ -96,11 +97,16 @@ class OracleSystem2Supervisor(BaseSystem2Supervisor):
         rem = env.get_remaining_material_positions(target_mat)
         in_hop = env._count_in_hopper(target_mat, target_hop)
         n_rem = int(rem.shape[0])
+        target_xy: Optional[Tuple[float, float]] = None
+        if n_rem > 0:
+            active_xyz = env.get_active_pile_center(target_mat)
+            target_xy = (float(active_xyz[0]), float(active_xyz[1]))
         lat_ms = (time.perf_counter() - t0) * 1000.0
         return SupervisorDecision(
             rocks_remaining=(n_rem > 0),
             true_remaining_count=n_rem,
             true_in_target_hopper=in_hop,
+            target_xy=target_xy,
             latency_ms=lat_ms,
             reason=f"oracle_remaining={n_rem}",
         )
@@ -204,6 +210,43 @@ class BEVSystem2Supervisor(BaseSystem2Supervisor):
         has_hm = self.use_heatmap_fallback and (pad_hm_score >= self.min_heatmap_score)
         rocks_remaining = bool(has_voxels or has_hm)
 
+        # Extract predicted metric 3D (x, y) target cluster centroid purely from BEV (zero GT!)
+        target_xy: Optional[Tuple[float, float]] = None
+        if rocks_remaining:
+            vox_per_cell = np.sum((occ_3d == target_cls) & self.pad_mask[None, :, :], axis=0)
+            ys_idx, xs_idx = np.nonzero(vox_per_cell > 0)
+            if xs_idx.size > 0:
+                xs_grid, ys_grid, _ = self.grid.voxel_centers()
+                pts = np.stack([xs_grid[xs_idx], ys_grid[ys_idx]], axis=1)  # (K, 2)
+                wts = vox_per_cell[ys_idx, xs_idx].astype(np.float64)
+                # Densest local cluster within one bucket width (0.22 m) so we never aim between rocks
+                dists = np.linalg.norm(pts[:, None, :] - pts[None, :, :], axis=-1)
+                nominal = (
+                    QuarryLoaderEnv.GREY_NOMINAL_XY
+                    if target_mat == "grey_rock"
+                    else QuarryLoaderEnv.RED_NOMINAL_XY
+                )
+                best_key = (-1.0, -1e9)
+                best_xy = pts[0]
+                for i in range(pts.shape[0]):
+                    members = dists[i] <= 0.22
+                    w_sum = float(wts[members].sum())
+                    c_xy = np.sum(pts[members] * wts[members, None], axis=0) / max(w_sum, 1e-6)
+                    d_nom = float(np.linalg.norm(c_xy - nominal))
+                    key = (w_sum, -d_nom)
+                    if key > best_key:
+                        best_key = key
+                        best_xy = c_xy
+                target_xy = (
+                    float(np.clip(best_xy[0], 0.65, 1.70)),
+                    float(np.clip(best_xy[1], -0.85, 0.85)),
+                )
+            elif peak_on_pad:
+                target_xy = (
+                    float(np.clip(peak_xy[0], 0.65, 1.70)),
+                    float(np.clip(peak_xy[1], -0.85, 0.85)),
+                )
+
         reason = (
             f"bev_pad_voxels={pad_voxels}(thr={self.min_pad_voxels}),"
             f"pad_cells={pad_bev_cells},hm={pad_hm_score:.2f}"
@@ -212,12 +255,112 @@ class BEVSystem2Supervisor(BaseSystem2Supervisor):
             rocks_remaining=rocks_remaining,
             true_remaining_count=true_n_rem,
             true_in_target_hopper=true_in_hop,
+            target_xy=target_xy,
             pad_voxel_count=pad_voxels,
             pad_bev_cells=pad_bev_cells,
             pad_heatmap_score=pad_hm_score,
             latency_ms=lat_ms,
             reason=reason,
         )
+
+
+class System2DigResidualController:
+    """Zero-retrain System-2 3D ``(x, y)`` dig-phase residual steering for System-1 SmolVLA.
+
+    Computes the exact radial-preserving loader pose ``(base_x, turret_yaw)`` that centers
+    SmolVLA's nominal scoop arc onto System-2's predicted 3D target ``(x, y)`` centroid,
+    blends ``(base_x, turret_yaw)`` smoothly during the ground-level dig phase, and fades
+    strictly to ``0.0`` (with a one-way latch) once the bucket lifts or slews toward a hopper.
+    """
+
+    NOMINAL_SCOOP_RADIUS_M = 1.177  # hypot(1.20 - 0.10, 0.42)
+
+    def __init__(
+        self,
+        target_xy: Tuple[float, float],
+        ramp_steps: int = 15,
+        lower_threshold_z: float = 0.25,
+        lift_fade_start_z: float = 0.28,
+        lift_fade_end_z: float = 0.48,
+        boom_haul_threshold: float = 0.90,
+        yaw_fade_start: float = 0.65,
+        yaw_fade_end: float = 0.95,
+    ) -> None:
+        self.target_xy = (float(target_xy[0]), float(target_xy[1]))
+        self.target_base_x, self.target_yaw = self.compute_target_base_yaw(self.target_xy)
+        self.ramp_steps = max(1, int(ramp_steps))
+        self.lower_threshold_z = float(lower_threshold_z)
+        self.lift_fade_start_z = float(lift_fade_start_z)
+        self.lift_fade_end_z = float(lift_fade_end_z)
+        self.boom_haul_threshold = float(boom_haul_threshold)
+        self.yaw_fade_start = float(yaw_fade_start)
+        self.yaw_fade_end = float(yaw_fade_end)
+
+        self.has_lowered: bool = False
+        self.entered_haul: bool = False
+        self.max_weight: float = 0.0
+        self.last_weight: float = 0.0
+
+    @classmethod
+    def compute_target_base_yaw(cls, target_xy: Tuple[float, float]) -> Tuple[float, float]:
+        """Map world target ``(x, y)`` to ``(base_x, turret_yaw)`` preserving nominal scoop reach."""
+        tx, ty = float(target_xy[0]), float(target_xy[1])
+        r2 = cls.NOMINAL_SCOOP_RADIUS_M ** 2
+        dx_needed = float(np.sqrt(max(0.40, r2 - ty * ty)))
+        base_x = float(np.clip(tx - dx_needed, -0.20, 0.45))
+        dx_actual = max(0.35, tx - base_x)
+        turret_yaw = float(np.clip(np.arctan2(ty, dx_actual), -0.85, 0.85))
+        return base_x, turret_yaw
+
+    def apply(
+        self,
+        env: QuarryLoaderEnv,
+        raw_action: np.ndarray,
+        step_idx: int,
+    ) -> Tuple[np.ndarray, float]:
+        """Apply dig-phase residual to a normalized System-1 action, returning ``(action, weight)``."""
+        q_cmd = env.unnormalize_action(raw_action)
+        bucket_z = float(env.get_bucket_center_pos()[2])
+
+        if bucket_z <= self.lower_threshold_z:
+            self.has_lowered = True
+
+        # One-way latch once bucket lifts out of dig or slews toward a hopper -> residual stays 0.0
+        if (
+            self.has_lowered
+            and (bucket_z >= self.lift_fade_end_z or float(q_cmd[2]) >= self.boom_haul_threshold)
+        ) or abs(float(q_cmd[1])) >= self.yaw_fade_end:
+            self.entered_haul = True
+
+        if self.entered_haul:
+            w_dig = 0.0
+        else:
+            w_entry = _smoothstep(step_idx / float(self.ramp_steps))
+            if self.has_lowered:
+                w_lift = 1.0 - _smoothstep(
+                    (bucket_z - self.lift_fade_start_z)
+                    / max(1e-6, self.lift_fade_end_z - self.lift_fade_start_z)
+                )
+            else:
+                w_lift = 1.0
+            w_yaw = 1.0 - _smoothstep(
+                (abs(float(q_cmd[1])) - self.yaw_fade_start)
+                / max(1e-6, self.yaw_fade_end - self.yaw_fade_start)
+            )
+            w_dig = float(w_entry * w_lift * w_yaw)
+
+        self.last_weight = w_dig
+        if w_dig > self.max_weight:
+            self.max_weight = w_dig
+
+        if w_dig <= 1e-6:
+            return raw_action, 0.0
+
+        q_out = q_cmd.copy()
+        q_out[0] = (1.0 - w_dig) * q_cmd[0] + w_dig * self.target_base_x
+        q_out[1] = (1.0 - w_dig) * q_cmd[1] + w_dig * self.target_yaw
+        q_out = np.clip(q_out, env.ctrl_low, env.ctrl_high)
+        return env.normalize_action(q_out), w_dig
 
 
 def return_to_home(
@@ -379,6 +522,7 @@ def run_multi_cycle_episode(
     max_steps_per_cycle: int = 220,
     settled_steps: int = 10,
     weather_mode: str = "clean",
+    use_s2_residual: bool = False,
 ) -> MultiCycleEpisodeResult:
     """Execute one complete multi-cycle episode under Hierarchical System-2 / System-1 control."""
     obs, _ = env.reset(
@@ -432,15 +576,21 @@ def run_multi_cycle_episode(
         rocks_before = int(status_before["target_in_target_hopper"])
 
         # Step 2: Execute System-1 closed-loop scoop-and-dump cycle
+        residual_ctrl: Optional[System2DigResidualController] = None
+        if use_s2_residual and decision.target_xy is not None:
+            residual_ctrl = System2DigResidualController(target_xy=decision.target_xy)
+
         prev_bucket_pos = env.get_bucket_center_pos()
         bucket_travel_m = 0.0
         stable_new_rocks = 0
         steps_exec = 0
         end_reason = "cycle_timeout"
 
-        for _ in range(max_steps_per_cycle):
+        for step_in_cycle in range(max_steps_per_cycle):
             action, lat_ms = runner.predict(obs)
             s1_latencies.append(lat_ms)
+            if residual_ctrl is not None:
+                action, _ = residual_ctrl.apply(env, action, step_idx=step_in_cycle)
             obs, _, _, _, info = env.step(action)
             steps_exec += 1
             total_env_steps += 1
@@ -702,6 +852,7 @@ def evaluate_configuration(
     max_steps_per_cycle: int = 220,
     weather_mode: str = "clean",
     render_cameras: bool = True,
+    use_s2_residual: bool = False,
 ) -> Dict[str, Any]:
     """Run ``num_episodes`` randomized episodes for one ``(System-2, System-1)`` pairing."""
     env = QuarryLoaderEnv(
@@ -724,6 +875,7 @@ def evaluate_configuration(
                 max_cycles=max_cycles,
                 max_steps_per_cycle=max_steps_per_cycle,
                 weather_mode=weather_mode,
+                use_s2_residual=use_s2_residual,
             )
             episodes.append(res)
     finally:
@@ -755,6 +907,11 @@ def main() -> None:
     parser.add_argument("--bev-onnx", type=Path, default=None, help="Optional v2 BEV ONNX engine.")
     parser.add_argument("--min-pad-voxels", type=int, default=3, help="BEV-S2 min rock voxels on pad.")
     parser.add_argument("--n-action-steps", type=int, default=None, help="Optional SmolVLA n_action_steps.")
+    parser.add_argument(
+        "--use-s2-residual",
+        action="store_true",
+        help="Enable Strategy 2a: zero-retrain System-2 3D (x, y) dig-phase residual steering.",
+    )
     args = parser.parse_args()
 
     out_dir = Path(args.output_dir)
@@ -776,15 +933,16 @@ def main() -> None:
         )
         summaries.append(expert_summary)
 
-    # 2. Oracle-S2 + SmolVLA (10k) and BEV-S2 + SmolVLA (10k) on identical seeds
+    # 2. Oracle-S2 + SmolVLA and BEV-S2 + SmolVLA on identical seeds
     if args.vla_checkpoint is not None:
         vla_runner = SmolVLARunner(
             args.vla_checkpoint,
             name="SmolVLA (10k)",
             n_action_steps=args.n_action_steps,
         )
+        res_tag = " 3D Residual" if args.use_s2_residual else ""
         oracle_vla_summary = evaluate_configuration(
-            label=f"Oracle-S2 + SmolVLA ({args.weather_mode})",
+            label=f"Oracle-S2{res_tag} + SmolVLA ({args.weather_mode})",
             runner=vla_runner,
             supervisor=OracleSystem2Supervisor(),
             num_episodes=args.num_episodes,
@@ -793,6 +951,7 @@ def main() -> None:
             max_steps_per_cycle=args.max_steps_per_cycle,
             weather_mode=args.weather_mode,
             render_cameras=True,
+            use_s2_residual=args.use_s2_residual,
         )
         summaries.append(oracle_vla_summary)
 
@@ -807,7 +966,7 @@ def main() -> None:
             tmp_env.close()
 
             bev_vla_summary = evaluate_configuration(
-                label=f"BEV-S2 + SmolVLA ({args.weather_mode})",
+                label=f"BEV-S2{res_tag} + SmolVLA ({args.weather_mode})",
                 runner=vla_runner,
                 supervisor=bev_sup,
                 num_episodes=args.num_episodes,
@@ -816,6 +975,7 @@ def main() -> None:
                 max_steps_per_cycle=args.max_steps_per_cycle,
                 weather_mode=args.weather_mode,
                 render_cameras=True,
+                use_s2_residual=args.use_s2_residual,
             )
             summaries.append(bev_vla_summary)
 
