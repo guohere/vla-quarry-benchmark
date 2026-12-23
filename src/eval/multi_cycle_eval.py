@@ -533,6 +533,26 @@ class MultiCycleEpisodeResult:
     cycles: List[CycleTrace] = field(default_factory=list)
 
 
+class CycleResidualHook:
+    """No-op base class for policies that add a residual on top of the System-1/System-2 command."""
+
+    def begin_episode(self, env: QuarryLoaderEnv, weather_mode: str, max_steps_per_cycle: int) -> None:
+        """Called once after ``env.reset``."""
+
+    def begin_cycle(self, env: QuarryLoaderEnv, decision: SupervisorDecision, cycle_index: int) -> None:
+        """Called after System-2 requests a cycle, before System-1 is reset."""
+
+    def apply(self, env: QuarryLoaderEnv, base_action: np.ndarray, step_idx: int) -> np.ndarray:
+        """Return the normalized action to execute at ``step_idx`` of the current cycle."""
+        return base_action
+
+    def end_cycle(self, env: QuarryLoaderEnv) -> None:
+        """Called after ``return_to_home`` has settled the scene."""
+
+    def end_episode(self, env: QuarryLoaderEnv) -> None:
+        """Called once when no further cycle will run."""
+
+
 def run_multi_cycle_episode(
     env: QuarryLoaderEnv,
     runner: BasePolicyRunner,
@@ -545,8 +565,13 @@ def run_multi_cycle_episode(
     settled_steps: int = 10,
     weather_mode: str = "clean",
     use_s2_residual: bool = False,
+    residual_hook: Optional[CycleResidualHook] = None,
 ) -> MultiCycleEpisodeResult:
-    """Execute one complete multi-cycle episode under Hierarchical System-2 / System-1 control."""
+    """Execute one complete multi-cycle episode under Hierarchical System-2 / System-1 control.
+
+    ``residual_hook`` (Step 2 residual RL) sees and may modify every System-1 command after the
+    System-2 dig residual. RL training, validation and this benchmark all run this one function.
+    """
     obs, _ = env.reset(
         seed=seed,
         options={"task": task_id, "perturb_mode": weather_mode},
@@ -563,6 +588,8 @@ def run_multi_cycle_episode(
     s2_total_checks = 0
     s2_correct_checks = 0
     total_env_steps = 0
+    if residual_hook is not None:
+        residual_hook.begin_episode(env, weather_mode, max_steps_per_cycle)
 
     for cycle_idx in range(1, max_cycles + 1):
         # Step 1: System-2 inspects unoccluded quarry pad from HOME_QPOS
@@ -590,6 +617,9 @@ def run_multi_cycle_episode(
         # Record rock scatter geometry at start of this cycle (key for Cycle-2 taxonomy)
         scatter_start = _compute_scatter_metrics(env, target_mat)
 
+        if residual_hook is not None:
+            residual_hook.begin_cycle(env, decision, cycle_idx)
+
         # Guardrail #2: Explicitly reset System-1 action queue / policy state before EVERY cycle!
         cycle_seed = seed + cycle_idx * 997
         runner.reset(env, seed=cycle_seed)
@@ -616,6 +646,8 @@ def run_multi_cycle_episode(
             s1_latencies.append(lat_ms)
             if residual_ctrl is not None:
                 action, _ = residual_ctrl.apply(env, action, step_idx=step_in_cycle)
+            if residual_hook is not None:
+                action = residual_hook.apply(env, action, step_idx=step_in_cycle)
             obs, _, _, _, info = env.step(action)
             steps_exec += 1
             total_env_steps += 1
@@ -650,6 +682,8 @@ def run_multi_cycle_episode(
         status_post_home = env.evaluate_status()
         rocks_after = int(status_post_home["target_in_target_hopper"])
         contam_after = int(status_post_home["contamination_count"])
+        if residual_hook is not None:
+            residual_hook.end_cycle(env)
 
         cycles.append(
             CycleTrace(
@@ -671,6 +705,9 @@ def run_multi_cycle_episode(
         # If Oracle S2 is active and 4/4 are cleared, next iteration's S2 check will cleanly stop.
         # Note: we intentionally let the loop reach the next S2 check (up to max_cycles)
         # OR perform one post-final-cycle S2 check so BEV-S2 false loops are faithfully measured!
+
+    if residual_hook is not None:
+        residual_hook.end_episode(env)
 
     # Final post-episode System-2 check if we stopped by hitting max_cycles? No, already bounded.
     final_status = env.evaluate_status()
@@ -904,6 +941,7 @@ def evaluate_configuration(
     weather_mode: str = "clean",
     render_cameras: bool = True,
     use_s2_residual: bool = False,
+    residual_hook: Optional[CycleResidualHook] = None,
 ) -> Dict[str, Any]:
     """Run ``num_episodes`` randomized episodes for one ``(System-2, System-1)`` pairing."""
     env = QuarryLoaderEnv(
@@ -927,6 +965,7 @@ def evaluate_configuration(
                 max_steps_per_cycle=max_steps_per_cycle,
                 weather_mode=weather_mode,
                 use_s2_residual=use_s2_residual,
+                residual_hook=residual_hook,
             )
             episodes.append(res)
     finally:
@@ -986,6 +1025,12 @@ def main() -> None:
         action="store_true",
         help="Skip Oracle-S2 rollout and evaluate BEV-S2 only (faster Gap-1 BEV iteration).",
     )
+    parser.add_argument(
+        "--residual-checkpoint",
+        type=Path,
+        default=None,
+        help="Step 2 residual RL actor (.pt) applied on top of System-1 + System-2 (see src/rl).",
+    )
     args = parser.parse_args()
 
     out_dir = Path(args.output_dir)
@@ -1017,6 +1062,12 @@ def main() -> None:
             n_action_steps=args.n_action_steps,
         )
         res_tag = " 3D Residual" if args.use_s2_residual else ""
+        residual_hook: Optional[CycleResidualHook] = None
+        if args.residual_checkpoint is not None:
+            from src.rl.residual_policy import ResidualPolicyHook
+
+            residual_hook = ResidualPolicyHook.from_checkpoint(args.residual_checkpoint)
+            res_tag += " + RL Residual"
         bev_sup: Optional[BEVSystem2Supervisor] = None
         if args.bev_checkpoint is not None or args.bev_onnx is not None:
             tmp_env = QuarryLoaderEnv(control_hz=10, max_steps=100, render_cameras=True)
@@ -1043,6 +1094,7 @@ def main() -> None:
                     weather_mode=w_mode,
                     render_cameras=True,
                     use_s2_residual=args.use_s2_residual,
+                    residual_hook=residual_hook,
                 )
                 summaries.append(oracle_vla_summary)
 
@@ -1058,6 +1110,7 @@ def main() -> None:
                     weather_mode=w_mode,
                     render_cameras=True,
                     use_s2_residual=args.use_s2_residual,
+                    residual_hook=residual_hook,
                 )
                 summaries.append(bev_vla_summary)
 

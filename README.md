@@ -251,6 +251,51 @@ To test clearing **all 4/4 target boulders** without gaming bucket geometry or t
 
 ---
 
+## v2.2 Benchmark: Dual-Camera BEV-S2 & Closed-Loop 4-Weather Sweep
+
+v2.2 keeps the Stage 2 SmolVLA weights frozen (`smolvla_stage2_multicycle/latest`, `n_action_steps=15`) and upgrades only System-2: scattered-rock multi-cycle BEV training scenes, sub-voxel soft-probability centroids, and a **dual-camera** (`cabin_cam` + `overhead_cam`) `gated_fusion` checkpoint. The protocol is unchanged: the same 20 unseen seeds (`seed=5000`), `max_cycles=4`, zero ground truth in the control loop.
+
+### 1. System-2 Upgrade (Clean, Zero GT)
+
+| System Configuration (`n=15`) | 4/4 Full Clear (%) | >=1 Rock Success (%) | Mean Rocks (/4) | S2 Acc (%) | Contamination |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| v2.1: BEV-S2 3D Residual + SmolVLA | 10.0% *(2/20)* | 85.0% *(17/20)* | 2.15 / 4.00 | 88.4% | 1 |
+| v2.1: Oracle-S2 3D Residual + SmolVLA | 45.0% *(9/20)* | 100.0% *(20/20)* | 3.25 / 4.00 | 100.0% | 0 |
+| **v2.2: Dual-Cam BEV-S2 3D Residual + SmolVLA** | **70.0%** *(14/20)* | **100.0%** *(20/20)* | **3.40 / 4.00** | **95.6%** | **0** |
+| Multi-Cycle Scripted Expert (Oracle-S2, reference) | 85.0% *(17/20)* | 100.0% | 3.85 / 4.00 | 100.0% | 0 |
+
+### 2. Closed-Loop 4-Weather Sweep (System-1 RGB and System-2 Sensors Degrade Together)
+
+| Weather | 4/4 Full Clear (%) | >=1 Rock Success (%) | Mean Rocks (/4) | S2 Acc (%) | S2 FN / FP | Missed Cycle 1 *(eps)* | Contaminated *(eps)* |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `clean` | **70.0%** *(14/20)* | 100.0% | 3.40 / 4.00 | 95.6% | 2 / 1 | 1 | 0 |
+| `low_light` | 55.0% *(11/20)* | 90.0% | 3.10 / 4.00 | 87.5% | 3 / 6 | 5 | 0 |
+| `dense_dust` | 10.0% *(2/20)* | 45.0% | 1.70 / 4.00 | 94.7% | 4 / 0 | 5 | 6 |
+| `dust_low_light` | 0.0% *(0/20)* | 20.0% | 0.45 / 4.00 | 94.7% | 4 / 0 | 9 | 8 |
+
+In dust, System-2 still knows whether rocks remain (`94.7%`) while System-1's RGB is effectively blind, so the remaining gap is in **control**, not in the supervisor. That motivates the mixed-weather residual policy below.
+
+> **Not comparable with the v2.0 perception table above.** v2.0 reports `ego_camera_only` occupancy mIoU; v2.2 System-2 also sees `overhead_cam`. HF artifacts: `stage2_multicycle/gap1_bev_s2_v22_dualcam_n15`, `stage2_multicycle/weather_sweep_v22_dualcam_n15`. With 20 episodes per row, one episode is 5 pp.
+
+---
+
+## Step 2: Mixed-Weather 5-DoF Residual RL (Code Ready, GPU Results Pending)
+
+[`src/rl/`](src/rl) trains a small PPO policy on top of the **frozen** v2.2 stack. No SmolVLA or BEV weights change.
+
+- **Actor (17-D, state only):** `[qpos(5), qvel(5), target_dx, target_dy, a_base(5)]`, a 2 × 128 MLP. `a_base` is the command v2.2 would execute (SmolVLA + System-2 dig residual) and `target_dx/dy` is the System-2 target relative to the bucket. The output layer starts at zero, so the untrained policy *is* the v2.2 baseline.
+- **Bounded output:** at most `±0.25` (base, boom, bucket) or `±0.10` (yaw, stick) of normalized joint range, held for 5 control steps.
+- **Reward:** change in `+1 x rocks dumped + 4 x (4/4 clear) - 2 x contamination - 0.5 x target rocks beyond x = 1.45 m`, plus `0.25` per rock held in the raised bucket, which is repaid when it leaves.
+- **Critic:** also sees simulator state (rock positions, weather). It is used only in training and is not part of the deployed policy.
+- **Speed:** parallel simulators run the unchanged `run_multi_cycle_episode` loop and share one batched SmolVLA, which needs images only every 15 steps.
+- **Seeds:** training, validation (checkpoint selection) and the 20 benchmark seeds are disjoint. `dust_low_light` is never trained on and is reported as a held-out weather.
+
+```bash
+bash scripts/run_step2_residual_rl.sh   # download checkpoints, train (150 min budget, resumable), 20-seed eval vs. baseline
+```
+
+---
+
 ## Engineering Notes: Failure Modes & Fixes
 
 1. **Domain Randomization + Training Horizon Scaling (+55 to +65 pp across all conditions):** Clean-trained `SmolVLA Baseline` severely overfit to synthetic MuJoCo textures and lighting, collapsing to `0.0%` under `dust_haze`, `low_light`, and `cam_jitter`. Injecting quarry dust haze, low-light/glare shifts, Gaussian blur, and cab vibration (`--augment-vision`) plus scaling from `5k → 10k` steps drove clean unseen-layout success from `20.0% → 50.0% → 70.0%`, jumped **Counterfactual Prompt Switch Accuracy 11× (`5.0% → 15.0% → 55.0%`)**, and held `55%–65%` accuracy even under harsh visual degradations.
@@ -266,6 +311,6 @@ To test clearing **all 4/4 target boulders** without gaming bucket geometry or t
 
 ## Future Work
 
-1. **Learned 12-D 3D Goal Conditioning & Fine-Grained System-2 Centroids:** Strategy 2a proved that feeding System-2's metric 3D `(x, y)` centroid via a zero-retrain dig-phase residual jumps `Oracle-S2` 4/4 clears `9×` (`5% → 45.0%`, `3.25/4` rocks, `100%` `>=1` rock) while zero-GT `BEV-S2` reaches `2.15/4` rocks (`+139%` vs. Stage 1). Next step: fuse fine-grained RGB+Depth 3D unprojection (as in [`open_vocab_grounding`](https://github.com/guohere/open_vocab_grounding)) with all-weather 3D BEV LiDAR/Radar centroids and condition System-1 directly on `[target_dx, target_dy]` (`10-D → 12-D` state).
+1. **Mixed-Weather Residual RL (Step 2):** v2.2 closed the clean-weather System-2 gap (`10% → 70.0%` 4/4, zero GT) but `dense_dust` stays at `10.0%` because System-1 is RGB-blind. A state-only residual policy on top of the frozen stack is the next step; conditioning System-1 itself on `[target_dx, target_dy]` (`10-D → 12-D` state) remains open.
 2. **Model-Agnostic Baselines & Selective PEFT:** Benchmark `configs/smolvla_lora_augmented.yaml` (selective VLM LoRA `r=16` + full-rank Flow-Matching Action Expert) and non-language `configs/act_baseline.yaml` / `configs/diffusion_baseline.yaml` on the exact same splits.
 3. **Edge Quantization & Jetson Orin Deployment:** Measure layer-wise quantization sensitivity (INT8/INT4 on the VLM backbone vs. FP16/BF16 on the continuous Flow-Matching Action Expert), asynchronous chunking under injected inference latency, and a decoupled ROS2 Policy Server/Client.

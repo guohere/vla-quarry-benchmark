@@ -1,12 +1,12 @@
-# Hierarchical System-2 / System-1 Multi-Cycle Clearing Report (Stage 1 → Stage 2 → Strategy 1 & 2a)
+# Hierarchical System-2 / System-1 Multi-Cycle Clearing Report (Stage 1 → Stage 2 → Strategy 1 & 2a → v2.2)
 
 > Evaluated on **Google Colab Pro (NVIDIA L4 24 GB)** via [`notebooks/run_v2_3d_fusion_colab.ipynb`](../notebooks/run_v2_3d_fusion_colab.ipynb) using [`src/eval/multi_cycle_eval.py`](../src/eval/multi_cycle_eval.py) (`num_episodes=20`, `max_cycles=4`, `weather_mode=clean`, `min_pad_voxels=3`, **identical 20 unseen seeds `seed=5000`** across every configuration).
 >
 > All checkpoints & evaluation JSON/MD artifacts are independently verified and hosted on Hugging Face Hub ([`deepfakehiddenlayer/vla-quarry-smolvla`](https://huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla)):
 > - **Stage 1 System-1 Policy:** `smolvla_augmented/latest` (10k-step v1 SmolVLA, zero multi-cycle retraining)
 > - **Stage 2 System-1 Policy:** `smolvla_stage2_multicycle/latest` (+5k continuation fine-tune on 240 episodes: 120 Cycle-1 replay + 120 realistic post-Cycle-1/2 scattered cleanup episodes, `35,313` frames, `mean_scatter = 38.3 cm`, `float32` master weights + `bf16` AMP, `lr = 5e-5`, `loss: 0.0540 -> 0.0035`, `11.38 GB` peak VRAM)
-> - **System-2 BEV Supervisor:** `v2_perception/checkpoints/gated_fusion/best.pt` (20-epoch ego-camera + LiDAR + 4D Radar `gated_fusion`)
-> - **HF Artifact Paths:** `stage2_multicycle/eval_20ep`, `stage2_multicycle/sweep_n15`, `stage2_multicycle/sweep_n10`, `stage2_multicycle/strategy2a_residual_n15`
+> - **System-2 BEV Supervisor (Sections 1-4):** `v2_perception/checkpoints/gated_fusion/best.pt` (20-epoch ego-camera + LiDAR + 4D Radar `gated_fusion`)
+> - **HF Artifact Paths:** `stage2_multicycle/eval_20ep`, `stage2_multicycle/sweep_n15`, `stage2_multicycle/sweep_n10`, `stage2_multicycle/strategy2a_residual_n15`, `stage2_multicycle/gap1_bev_s2_v22_dualcam_n15`, `stage2_multicycle/weather_sweep_v22_dualcam_n15`
 
 ---
 
@@ -63,8 +63,33 @@ To test whether open-loop 50-step (`5.0 s`) chunk blindness caused the `10%` 4/4
 
 ---
 
+## 5. v2.2 — Dual-Camera BEV-S2 & 4-Weather Closed-Loop Sweep (`n=15`)
+
+System-1 stays frozen at `smolvla_stage2_multicycle/latest`. System-2 is retrained on scattered-rock multi-cycle scenes with both `cabin_cam` and `overhead_cam`, and decodes sub-voxel soft-probability centroids. The Strategy 2a dig-phase residual and the 20 seeds are unchanged.
+
+| Weather | 4/4 Full Clear (%) | >=1 Rock (%) | Mean Rocks (/4) | Mean Cycles | S2 Acc (%) | S2 FN / FP |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `clean` | **70.0%** *(14/20)* | **100.0%** | **3.40 / 4.00** | 2.65 | 95.6% | 2 / 1 |
+| `low_light` | 55.0% *(11/20)* | 90.0% | 3.10 / 4.00 | 3.05 | 87.5% | 3 / 6 |
+| `dense_dust` | 10.0% *(2/20)* | 45.0% | 1.70 / 4.00 | 3.55 | 94.7% | 4 / 0 |
+| `dust_low_light` | 0.0% *(0/20)* | 20.0% | 0.45 / 4.00 | 3.60 | 94.7% | 4 / 0 |
+
+| Weather (episodes) | `cleared_4of4` | `out_of_range_scatter` | `sparse_pile_stall` | `s2_early_stop` | `cycle1_failed` | `contamination` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `clean` | 14 | 3 | 0 | 2 | 1 | 0 |
+| `low_light` | 11 | 1 | 0 | 3 | 5 | 0 |
+| `dense_dust` | 2 | 3 | 0 | 4 | 5 | 6 |
+| `dust_low_light` | 0 | 1 | 0 | 2 | 9 | 8 |
+
+- **Second camera matters:** the same v2.2 training with only the ego camera (`gap1_bev_s2_v22_n15`) reached just `5.0%` 4/4 with 11 contaminated episodes in clean weather.
+- **Clean:** zero-GT BEV-S2 went from `10.0%` to `70.0%` 4/4, passing the earlier Oracle-S2 residual run (`45.0%`) and approaching the scripted expert (`85.0%`).
+- **Dust:** System-2's rocks-remaining accuracy holds at `94.7%`, but System-1 misses Cycle 1 or contaminates a hopper. Its RGB input carries almost no signal there.
+- These numbers use a **dual-camera** System-2, so they must not be mixed with the v2.0 `ego_camera_only` perception table in the README.
+
+---
+
 ## Key Causal Factorization Takeaways
 
 1. **Metric 3D `(x, y)` Grounding Shatters the Pure-RGB Ceiling Without Retraining:** Keeping the exact same 450M SmolVLA weights frozen and injecting System-2's metric 3D `(x, y)` dig-phase residual (`Oracle-S2 3D Residual + SmolVLA`) jumped 4/4 full clears **`9×`** (`5.0% → 45.0%`), lifted `>=1`-rock success to **`100.0%` (20/20)**, and boosted mean rocks to **`3.25 / 4.00`** (`84%` of the `3.85/4` physics oracle expert, `0` contamination). SmolVLA's motor skill was already strong; pure-RGB 2D→3D coordinate estimation on displaced 7 cm boulders was the true bottleneck.
 2. **Clean Separation of System-1 vs. System-2 Bottlenecks:** Under zero-GT `BEV-S2 3D Residual + SmolVLA`, mean rocks climbed from `0.90` (Stage 1) → `1.65` (Stage 2) → **`2.15 / 4.00`** (`+139%` overall, `85.0%` `>=1` rock), while the gap to `Oracle-S2 3D Residual` (`45%` / `3.25`) cleanly isolates **System-2's 3D centroid resolution on isolated 7 cm stones** (`10 cm` voxel grid + `6` early-stop FNs).
-3. **Clear Architectural Next Step (v2.2):** Combining fine-grained 2D→3D unprojection (e.g., SAM mask + calibrated metric depth as in [`open_vocab_grounding`](https://github.com/guohere/open_vocab_grounding) for sub-2 cm clean-weather centroids) with our all-weather `798 FPS` 3D LiDAR+Radar BEV network — and feeding that 3D target directly into a learned 12-D goal-conditioned System-1 — closes the final perception-to-control gap.
+3. **v2.2 Closed the Clean-Weather Perception Gap; Dust Is Now a Control Problem:** Better System-2 training data, dual cameras and soft centroids took zero-GT 4/4 clears from `10.0%` to `70.0%`. In `dense_dust` the supervisor remains accurate while RGB-only System-1 fails, so the next step is a state-only residual policy that acts on System-2's target rather than on pixels.
