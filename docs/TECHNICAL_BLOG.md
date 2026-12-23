@@ -2,6 +2,8 @@
 
 *By Xusheng Guo — Technical Engineering Report for [`vla-quarry-benchmark`](https://github.com/guohere/vla-quarry-benchmark)*
 
+> **This report covers the first two versions only** (single-scoop SmolVLA and the first sensor-fusion model). For the current system, with repeated scooping and residual RL, see the [README](../README.md).
+
 ---
 
 ## Abstract

@@ -8,6 +8,9 @@ same SmolVLA start noise as the published residual RL evaluation. Stages:
 2. ``finetuned``: v1 SmolVLA (10k steps), cameras only.
 3. ``v22``: Stage-2 SmolVLA aimed by the v2.2 dual-camera System-2.
 4. ``final``: v2.2 plus the residual RL policy.
+
+``--stages final --weather low_light`` records one stage in degraded weather. It also writes a
+``_camera`` video of the overhead images SmolVLA actually received, which change only when it replans.
 """
 
 from __future__ import annotations
@@ -50,6 +53,7 @@ class _RecordingEnv(QuarryLoaderEnv):
         self.stride = stride
         self.frames: List[Dict[str, Any]] = []
         self.cycle = 1
+        self.policy_view: Optional[np.ndarray] = None
         self._n = 0
 
     def snap(self) -> None:
@@ -58,6 +62,7 @@ class _RecordingEnv(QuarryLoaderEnv):
         self.frames.append(
             {
                 "img": self._film.render().copy(),
+                "cam": self.policy_view,
                 "cycle": self.cycle,
                 "max_cycles": 4,
                 "rocks": int(status["target_in_target_hopper"]),
@@ -96,6 +101,8 @@ class _SeededRunner(BasePolicyRunner):
             env.render_cameras = True
             fresh = env._get_obs()
             env.render_cameras = False
+            if isinstance(env, _RecordingEnv):
+                env.policy_view = fresh["observation.images.overhead"].copy()
             self._queue.extend(self.vla.chunks([fresh], [tuple(self._key)])[0])
             self._key[1] += 1
         return self._queue.popleft(), 0.0
@@ -113,11 +120,11 @@ def record(stage: str, args: argparse.Namespace, vla: BatchedSmolVLA) -> Dict[st
     hook: Optional[ResidualPolicyHook] = None
     if stage == "final":
         hook = ResidualPolicyHook.from_checkpoint(args.residual)
-    env.reset(seed=args.seed, options={"task": args.task_id})
+    env.reset(seed=args.seed, options={"task": args.task_id, "perturb_mode": args.weather})
     try:
         res = run_multi_cycle_episode(
             env, _SeededRunner(vla), supervisor, seed=args.seed, task_id=args.task_id,
-            use_s2_residual=not old_stack, residual_hook=hook,
+            weather_mode=args.weather, use_s2_residual=not old_stack, residual_hook=hook,
         )
         env.snap()
     finally:
@@ -187,6 +194,8 @@ def main() -> None:
     p.add_argument("--v1-bev", type=Path, required=True)
     p.add_argument("--v22-bev", type=Path, required=True)
     p.add_argument("--residual", type=Path, required=True)
+    p.add_argument("--weather", choices=["clean", "low_light", "dense_dust", "dust_low_light"], default="clean")
+    p.add_argument("--stages", nargs="+", choices=list(PANELS), default=list(PANELS))
     p.add_argument("--output-dir", type=Path, required=True)
     p.add_argument("--size", type=int, default=480)
     p.add_argument("--stride", type=int, default=2)
@@ -204,6 +213,8 @@ def main() -> None:
         ("v22", args.stage2_vla, 15),
         ("final", args.stage2_vla, 15),
     ):
+        if stage not in args.stages:
+            continue
         if loaded != ckpt:
             vla, loaded = BatchedSmolVLA(ckpt, n_action_steps=n), ckpt
         assert vla is not None
@@ -212,21 +223,25 @@ def main() -> None:
 
     total = max(len(r["frames"]) for r in rolls.values()) + args.hold
     at = lambda r, t: r["frames"][min(t, len(r["frames"]) - 1)]  # noqa: E731
-    stem = f"progress_seed{args.seed}"
+    stem = f"progress_seed{args.seed}" + ("" if args.weather == "clean" else f"_{args.weather}")
     for i, (stage, r) in enumerate(rolls.items(), 1):
         path = args.output_dir / f"{stem}_{i}_{stage}.mp4"
         with _writer(path, args.fps) as w:
             for t in range(total):
                 w.append_data(at(r, t)["img"])
         imageio.imwrite(args.output_dir / f"{stem}_{i}_{stage}.jpg", r["frames"][0]["img"], quality=82)
+        if args.weather != "clean":
+            with _writer(args.output_dir / f"{stem}_{i}_{stage}_camera.mp4", args.fps) as w:
+                for t in range(total):
+                    w.append_data(at(r, t)["cam"])
 
     # Per-frame rock counts let the page draw live counters instead of burned-in text.
     meta = {
-        "seed": args.seed, "prompt": rolls["final"]["prompt"], "fps": args.fps, "frames": total,
+        "seed": args.seed, "weather": args.weather, "prompt": next(iter(rolls.values()))["prompt"], "fps": args.fps, "frames": total,
         "stages": [
             {k: r[k] for k in ("rocks", "cleared", "contam", "cycles", "category")}
             | {"stage": s, "end_frame": len(r["frames"]) - 1,
-               "rock_frames": [next(t for t, f in enumerate(r["frames"]) if f["rocks"] >= n) for n in range(1, max(f["rocks"] for f in r["frames"]) + 1)]}
+               "contam_frames": [f["contam"] for f in r["frames"]], "rock_frames": [next(t for t, f in enumerate(r["frames"]) if f["rocks"] >= n) for n in range(1, max(f["rocks"] for f in r["frames"]) + 1)]}
             for s, r in rolls.items()
         ],
     }

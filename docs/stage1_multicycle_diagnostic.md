@@ -86,7 +86,7 @@ System-1 stays frozen at `smolvla_stage2_multicycle/latest`. System-2 is retrain
 - **Second camera matters:** the same v2.2 training with only the ego camera (`gap1_bev_s2_v22_n15`) reached just `5.0%` 4/4 with 11 contaminated episodes in clean weather.
 - **Clean:** zero-GT BEV-S2 went from `10.0%` to `70.0%` 4/4, passing the earlier Oracle-S2 residual run (`45.0%`) and approaching the hand-coded reference controller (`85.0%`).
 - **Dust:** System-2's rocks-remaining accuracy holds at `94.7%`, but that metric ignores where it aims. Section 6 shows that it often targets the wrong pile in dust.
-- These numbers use a **dual-camera** System-2, so they must not be mixed with the v2.0 `ego_camera_only` perception table in the README.
+- These numbers use a **dual-camera** System-2, so they must not be mixed with the v2.0 `ego_camera_only` perception table in the [experiment history](EXPERIMENT_HISTORY.md).
 
 ---
 
