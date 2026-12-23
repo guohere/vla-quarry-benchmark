@@ -282,3 +282,29 @@ def test_hold_must_divide_the_action_chunk(tmp_path) -> None:
 
     with pytest.raises(SystemExit):
         run_train(args)
+
+
+def test_new_machine_restores_backed_up_run(tmp_path, monkeypatch) -> None:
+    import huggingface_hub
+
+    from src.rl.fetch_checkpoints import restore_run
+
+    def fake_download(repo_id, allow_patterns, local_dir):
+        for pattern in allow_patterns:
+            path = tmp_path / "hub" / pattern
+            if path.exists():
+                dst = tmp_path / "scratch" / pattern
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(path.read_bytes())
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_download)
+    run, scratch = tmp_path / "run", tmp_path / "scratch"
+    assert restore_run("r", "runs/a", run, scratch) is False  # nothing backed up yet
+    (tmp_path / "hub/runs/a").mkdir(parents=True)
+    for name in ("latest.pt", "best.pt"):
+        (tmp_path / "hub/runs/a" / name).write_bytes(b"hub")
+    assert restore_run("r", "runs/a", run, scratch) is True
+    assert (run / "latest.pt").read_bytes() == (run / "best.pt").read_bytes() == b"hub"
+    (run / "latest.pt").write_bytes(b"newer local")
+    assert restore_run("r", "runs/a", run, scratch) is False  # never overwrite local progress
+    assert (run / "latest.pt").read_bytes() == b"newer local"
