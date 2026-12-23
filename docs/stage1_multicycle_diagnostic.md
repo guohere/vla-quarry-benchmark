@@ -1,4 +1,4 @@
-# Hierarchical System-2 / System-1 Multi-Cycle Clearing Report (Stage 1 → Stage 2 → Strategy 1 & 2a → v2.2)
+# Hierarchical System-2 / System-1 Multi-Cycle Clearing Report (Stage 1 → Stage 2 → Strategy 1 & 2a → v2.2 → Step 2)
 
 > Evaluated on **Google Colab Pro (NVIDIA L4 24 GB)** via [`notebooks/run_v2_3d_fusion_colab.ipynb`](../notebooks/run_v2_3d_fusion_colab.ipynb) using [`src/eval/multi_cycle_eval.py`](../src/eval/multi_cycle_eval.py) (`num_episodes=20`, `max_cycles=4`, `weather_mode=clean`, `min_pad_voxels=3`, **identical 20 unseen seeds `seed=5000`** across every configuration).
 >
@@ -83,8 +83,61 @@ System-1 stays frozen at `smolvla_stage2_multicycle/latest`. System-2 is retrain
 
 - **Second camera matters:** the same v2.2 training with only the ego camera (`gap1_bev_s2_v22_n15`) reached just `5.0%` 4/4 with 11 contaminated episodes in clean weather.
 - **Clean:** zero-GT BEV-S2 went from `10.0%` to `70.0%` 4/4, passing the earlier Oracle-S2 residual run (`45.0%`) and approaching the scripted expert (`85.0%`).
-- **Dust:** System-2's rocks-remaining accuracy holds at `94.7%`, but System-1 misses Cycle 1 or contaminates a hopper. Its RGB input carries almost no signal there.
+- **Dust:** System-2's rocks-remaining accuracy holds at `94.7%`, but that metric ignores where it aims. Section 6 shows that it often targets the wrong pile in dust.
 - These numbers use a **dual-camera** System-2, so they must not be mixed with the v2.0 `ego_camera_only` perception table in the README.
+
+---
+
+## 6. Step 2 — Mixed-Weather Residual RL on the Frozen v2.2 Stack
+
+PPO residual ([`src/rl/`](../src/rl)), trained on `clean` + `low_light` + `dense_dust` for 150 minutes on a Colab L4 (201,901 residual decisions). The checkpoint was chosen on 36 separate validation episodes (iteration 45, score `3.57 → 5.18`). Artifacts: `stage2_multicycle/residual_rl`.
+
+### 4/4 Full Clear on the 20 Benchmark Seeds
+
+| Weather | Published v2.2 | Baseline rerun | **+ RL residual** | Mean rocks: rerun → RL | Contaminated eps: rerun → RL |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `clean` | 70.0% *(14/20)* | 60.0% *(12/20)* | **75.0%** *(15/20)* | 3.20 → **3.50** | 0 → 0 |
+| `low_light` | 55.0% *(11/20)* | 60.0% *(12/20)* | **80.0%** *(16/20)* | 3.15 → **3.65** | 0 → 0 |
+| `dense_dust` | 10.0% *(2/20)* | 0.0% *(0/20)* | **20.0%** *(4/20)* | 1.55 → **2.10** | 8 → 8 |
+| `dust_low_light` *(never trained on)* | 0.0% *(0/20)* | 0.0% *(0/20)* | 0.0% *(0/20)* | 0.65 → 0.90 | 5 → **13** |
+
+Over the three trained weathers, 4/4 clears went from 24/60 to 35/60: 13 episodes gained and 2 lost (paired sign test `p ≈ 0.007`, treating episodes as independent although the weathers share seeds). Within one weather, 20 seeds are too few to be conclusive (`p = 0.45`, `0.125`, `0.125`).
+
+### Why the Baseline Rerun Differs From the Published 70 / 55 / 10 / 0%
+
+- Weights, seeds and System-2 match: System-2's first target agrees within 1 mm in all 80 episodes.
+- SmolVLA samples its actions from random noise. The published runs did not seed that noise; the rerun does. From the same start and target, Cycle 1 dumped a different number of rocks in 24 of 80 episodes.
+- The differences are within chance (Fisher exact `p ≥ 0.49` in every weather). One 20-seed run is therefore uncertain by several episodes, and the published 70% should be read that way too.
+- Sampling noise is the likely cause, not a proven one: the parallel evaluation also draws different camera noise and runs SmolVLA in batches.
+
+### Contamination in Dust Comes From System-2's Aim
+
+A cycle "aims at the wrong pile" when System-2's target is closer to the other material's starting pile.
+
+| Run | Wrong pile, Cycle 1 | Wrong pile, all cycles | Contaminating cycles when aimed wrong | ... when aimed right |
+| :--- | :---: | :---: | :---: | :---: |
+| `dense_dust`, published | 3/20 | 21/71 | 6 | 0 |
+| `dense_dust`, rerun | 3/20 | 22/74 | 8 | 0 |
+| `dense_dust`, + RL | 3/20 | 19/75 | 9 | 0 |
+| `dust_low_light`, published | 11/20 | 45/72 | 8 | 0 |
+| `dust_low_light`, rerun | 11/20 | 40/69 | 5 | 0 |
+| `dust_low_light`, + RL | 11/20 | 46/74 | 15 | 0 |
+
+- All 51 contaminating cycles followed a wrong-pile target. Where the logs allow a split, every contaminating rock was the wrong material, never the wrong hopper.
+- The residual follows System-2's target and does not know which material was requested. In `dust_low_light` it scoops the wrong pile more effectively: 8 more contaminated episodes, none fewer (`p = 0.008`).
+- **Cause: System-2 loses the color cue.** Grey rock and red ore have the same shape, so only the cameras can tell them apart. We ran System-2 alone on 60 new Cycle-1 scenes and degraded one sensor group at a time:
+
+| Cameras | LiDAR + radar | Wrong pile (of 60) | No target |
+| :--- | :--- | :---: | :---: |
+| clean | clean | 0 | 0 |
+| clean | `dust_low_light` | 0 | 0 |
+| `dense_dust` | clean | 6 | 1 |
+| `dust_low_light` | clean | 27 | 7 |
+| `dense_dust` | `dense_dust` | 18 | 0 |
+| `dust_low_light` | `dust_low_light` | 39 | 1 |
+
+- `cycle1_failed` fell from 7 to 3 in `dust_low_light`, but that category leaves out contaminated episodes. Counting all of them, Cycle 1 dumped no target rock in 16 (baseline) and 15 (RL) of 20 episodes, so first scoops did not really improve there. In `dense_dust` the count went from 12 to 10.
+- More residual training cannot fix this. System-2 has to identify the material correctly in dust, or decline to dig when unsure.
 
 ---
 
@@ -92,4 +145,4 @@ System-1 stays frozen at `smolvla_stage2_multicycle/latest`. System-2 is retrain
 
 1. **Metric 3D `(x, y)` Grounding Shatters the Pure-RGB Ceiling Without Retraining:** Keeping the exact same 450M SmolVLA weights frozen and injecting System-2's metric 3D `(x, y)` dig-phase residual (`Oracle-S2 3D Residual + SmolVLA`) jumped 4/4 full clears **`9×`** (`5.0% → 45.0%`), lifted `>=1`-rock success to **`100.0%` (20/20)**, and boosted mean rocks to **`3.25 / 4.00`** (`84%` of the `3.85/4` physics oracle expert, `0` contamination). SmolVLA's motor skill was already strong; pure-RGB 2D→3D coordinate estimation on displaced 7 cm boulders was the true bottleneck.
 2. **Clean Separation of System-1 vs. System-2 Bottlenecks:** Under zero-GT `BEV-S2 3D Residual + SmolVLA`, mean rocks climbed from `0.90` (Stage 1) → `1.65` (Stage 2) → **`2.15 / 4.00`** (`+139%` overall, `85.0%` `>=1` rock), while the gap to `Oracle-S2 3D Residual` (`45%` / `3.25`) cleanly isolates **System-2's 3D centroid resolution on isolated 7 cm stones** (`10 cm` voxel grid + `6` early-stop FNs).
-3. **v2.2 Closed the Clean-Weather Perception Gap; Dust Is Now a Control Problem:** Better System-2 training data, dual cameras and soft centroids took zero-GT 4/4 clears from `10.0%` to `70.0%`. In `dense_dust` the supervisor remains accurate while RGB-only System-1 fails, so the next step is a state-only residual policy that acts on System-2's target rather than on pixels.
+3. **v2.2 Closed the Clean-Weather Perception Gap; Dust Is Still a System-2 Problem:** Better System-2 training data, dual cameras and soft centroids took zero-GT 4/4 clears from `10.0%` to `70.0%`. A residual policy then improved scooping in all three trained weathers. In dust, contamination comes entirely from System-2 aiming at the wrong pile, which its rocks-remaining accuracy (`94.7%`) does not reveal.

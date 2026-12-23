@@ -273,13 +273,26 @@ v2.2 keeps the Stage 2 SmolVLA weights frozen (`smolvla_stage2_multicycle/latest
 | `dense_dust` | 10.0% *(2/20)* | 45.0% | 1.70 / 4.00 | 94.7% | 4 / 0 | 5 | 6 |
 | `dust_low_light` | 0.0% *(0/20)* | 20.0% | 0.45 / 4.00 | 94.7% | 4 / 0 | 9 | 8 |
 
-In dust, System-2 still knows whether rocks remain (`94.7%`) while System-1's RGB is effectively blind, so the remaining gap is in **control**, not in the supervisor. That motivates the mixed-weather residual policy below.
+`S2 Acc` only measures whether System-2 knows that rocks *remain*. It does not measure *where* it aims: in dust, System-2 often targets the wrong pile, which causes all of the contamination (see Step 2 below).
 
 > **Not comparable with the v2.0 perception table above.** v2.0 reports `ego_camera_only` occupancy mIoU; v2.2 System-2 also sees `overhead_cam`. HF artifacts: `stage2_multicycle/gap1_bev_s2_v22_dualcam_n15`, `stage2_multicycle/weather_sweep_v22_dualcam_n15`. With 20 episodes per row, one episode is 5 pp.
 
 ---
 
-## Step 2: Mixed-Weather 5-DoF Residual RL (Code Ready, GPU Results Pending)
+## Step 2: Mixed-Weather 5-DoF Residual RL (Colab L4)
+
+**4/4 full clear, 20 benchmark seeds.** The rerun and the RL residual share seeds and SmolVLA sampling noise, so compare those two columns:
+
+| Weather | Published v2.2 | Baseline rerun | **+ RL residual** | Mean rocks: rerun → RL | Contaminated eps: rerun → RL |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `clean` | 70.0% *(14/20)* | 60.0% *(12/20)* | **75.0%** *(15/20)* | 3.20 → **3.50** | 0 → 0 |
+| `low_light` | 55.0% *(11/20)* | 60.0% *(12/20)* | **80.0%** *(16/20)* | 3.15 → **3.65** | 0 → 0 |
+| `dense_dust` | 10.0% *(2/20)* | 0.0% *(0/20)* | **20.0%** *(4/20)* | 1.55 → **2.10** | 8 → 8 |
+| `dust_low_light` *(never trained on)* | 0.0% *(0/20)* | 0.0% *(0/20)* | 0.0% *(0/20)* | 0.65 → 0.90 | 5 → **13** |
+
+- **Gain:** over the three trained weathers, 4/4 clears rose from 24/60 to 35/60 (13 episodes gained, 2 lost). No single weather is conclusive at 20 seeds.
+- **Limit:** dust hides the color that separates grey rock from red ore, so System-2 often aims at the *other* pile (39 of 60 test scenes in `dust_low_light`, 0 of 60 when only LiDAR and radar are degraded). All 37 contaminating cycles in this evaluation started from such a target. The residual scoops better wherever System-2 points, so it also raises contamination in `dust_low_light`.
+- Details: [`docs/stage1_multicycle_diagnostic.md`](docs/stage1_multicycle_diagnostic.md), Section 6. Artifacts: `stage2_multicycle/residual_rl` on Hugging Face.
 
 [`src/rl/`](src/rl) trains a small PPO policy on top of the **frozen** v2.2 stack. No SmolVLA or BEV weights change.
 
@@ -311,6 +324,6 @@ bash scripts/run_step2_residual_rl.sh   # download checkpoints, train (150 min b
 
 ## Future Work
 
-1. **Mixed-Weather Residual RL (Step 2):** v2.2 closed the clean-weather System-2 gap (`10% → 70.0%` 4/4, zero GT) but `dense_dust` stays at `10.0%` because System-1 is RGB-blind. A state-only residual policy on top of the frozen stack is the next step; conditioning System-1 itself on `[target_dx, target_dy]` (`10-D → 12-D` state) remains open.
+1. **System-2 Aim in Dust:** in `dust_low_light` System-2 targets the wrong pile in 11 of 20 first cycles, and every contaminating cycle follows such a target. Fixing material identification in dust comes before more control training. Conditioning System-1 itself on `[target_dx, target_dy]` (`10-D → 12-D` state) remains open.
 2. **Model-Agnostic Baselines & Selective PEFT:** Benchmark `configs/smolvla_lora_augmented.yaml` (selective VLM LoRA `r=16` + full-rank Flow-Matching Action Expert) and non-language `configs/act_baseline.yaml` / `configs/diffusion_baseline.yaml` on the exact same splits.
 3. **Edge Quantization & Jetson Orin Deployment:** Measure layer-wise quantization sensitivity (INT8/INT4 on the VLM backbone vs. FP16/BF16 on the continuous Flow-Matching Action Expert), asynchronous chunking under injected inference latency, and a decoupled ROS2 Policy Server/Client.

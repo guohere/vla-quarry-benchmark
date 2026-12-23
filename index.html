@@ -928,6 +928,7 @@
         <a href="#v1-smolvla">v1 · SmolVLA</a>
         <a href="#v2-bev">v2 · 3D BEV</a>
         <a href="#v21-multicycle">v2.1 · Multi-Cycle</a>
+        <a href="#v22-residual-rl">v2.2 · Residual RL</a>
         <a href="#forensics">Forensics</a>
         <a href="#cite">Cite</a>
       </div>
@@ -940,7 +941,7 @@
       <div class="eyebrow">Physical AI · MuJoCo 5-DoF Loader · SmolVLA 450M · 3D RGB+LiDAR+4D Radar · TensorRT 10</div>
       <h1>VLA Quarry Benchmark</h1>
       <p class="subtitle">
-        Language-conditioned autonomous earthmoving across harsh quarry weather, ego-mounted 3D multi-sensor BEV fusion at <strong>798.2 FPS</strong>, and closed-loop hierarchical System-2 / System-1 multi-cycle rock clearing.
+        Language-conditioned autonomous earthmoving across harsh quarry weather, ego-mounted 3D multi-sensor BEV fusion at <strong>798.2 FPS</strong>, and closed-loop hierarchical System-2 / System-1 multi-cycle rock clearing with a mixed-weather residual RL policy.
       </p>
       <p class="author-line">
         <strong>Xusheng Guo</strong> &nbsp;·&nbsp; Open-Source Robotics &amp; Physical AI Benchmark &nbsp;·&nbsp; All Results Reproducible on Single NVIDIA L4 (24 GB)
@@ -1052,8 +1053,8 @@
           <div class="kpi-label"><strong>v2.0 TensorRT 10 FP16 BEV</strong><br>1.25 ms latency · 5.17× vs FP32 · 100.0% voxel parity</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-val c-purple">45.0% / 3.25</div>
-          <div class="kpi-label"><strong>v2.1 3D Residual + SmolVLA</strong><br>9× 4/4 clear (100% ≥1 rock) · BEV-S2 zero-GT: 2.15/4 (+139%)</div>
+          <div class="kpi-val c-purple">75% / 80%</div>
+          <div class="kpi-label"><strong>v2.2 + Residual RL, All 4 Rocks Cleared</strong><br>clean / low light, zero GT · same-seed baseline: 60% / 60%</div>
         </div>
       </div>
     </div>
@@ -1916,6 +1917,98 @@
       </div>
     </section>
 
+    <!-- SECTION 3b: v2.2 + Step 2 Residual RL -->
+    <section id="v22-residual-rl">
+      <div class="section-head">
+        <div>
+          <div class="section-kicker purple">Milestone v2.2 + Step 2 · Mixed-Weather Residual RL</div>
+          <h2>Dual-Camera System-2 and a Learned 5-DoF Residual Policy</h2>
+          <p class="section-sub">
+            <strong>v2.2</strong> retrained System-2 with two cameras and scattered-rock scenes, taking zero-GT 4/4 clears from <strong>10% to 70%</strong> in clean weather. <strong>Step 2</strong> trains a small PPO policy on top of the frozen stack across clean, low-light and dusty weather. It sees joint state, System-2's target and SmolVLA's action, but no pixels.
+          </p>
+        </div>
+        <span class="hint-pill">Zero GT · Frozen SmolVLA</span>
+      </div>
+
+      <div class="delta-grid">
+        <div class="delta-card">
+          <div class="label">Clean · 4/4 Full Clear</div>
+          <div class="big"><span style="color: var(--text-soft);">60%</span> → <span style="color: var(--green);">75.0%</span></div>
+          <div class="note"><strong>3.50 / 4.00 mean rocks</strong> and <strong>0 contamination</strong>. The scripted expert with perfect perception reaches 85%.</div>
+        </div>
+        <div class="delta-card">
+          <div class="label">Low Light · 4/4 Full Clear</div>
+          <div class="big"><span style="color: var(--text-soft);">60%</span> → <span style="color: var(--blue);">80.0%</span></div>
+          <div class="note"><strong>3.65 / 4.00 mean rocks</strong> and <strong>0 contamination</strong>. 4 more episodes cleared, none lost.</div>
+        </div>
+        <div class="delta-card">
+          <div class="label">Dense Dust · 4/4 Full Clear</div>
+          <div class="big"><span style="color: var(--text-soft);">0%</span> → <span style="color: var(--purple);">20.0%</span></div>
+          <div class="note"><strong>1.55 → 2.10 mean rocks</strong>. Contamination is unchanged at 8 of 20 episodes.</div>
+        </div>
+      </div>
+
+      <div class="table-card">
+        <div class="table-title">
+          <span>4/4 Full Clear: v2.2 Baseline vs. + Residual RL</span>
+          <span class="sub">20 unseen seeds per weather (seed=5000) · n=15 · same seeds and sampling noise for rerun and RL · NVIDIA L4</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Weather</th>
+              <th>v2.2 First Run</th>
+              <th>Baseline (Rerun)</th>
+              <th>+ Residual RL</th>
+              <th>Mean Rocks (/4)</th>
+              <th>Contam. Episodes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong><code>clean</code></strong></td>
+              <td class="val-muted">70.0% (14/20)</td>
+              <td>60.0% (12/20)</td>
+              <td class="val-best">75.0% (15/20)</td>
+              <td>3.20 → 3.50</td>
+              <td>0 → 0</td>
+            </tr>
+            <tr>
+              <td><strong><code>low_light</code></strong></td>
+              <td class="val-muted">55.0% (11/20)</td>
+              <td>60.0% (12/20)</td>
+              <td class="val-best">80.0% (16/20)</td>
+              <td>3.15 → 3.65</td>
+              <td>0 → 0</td>
+            </tr>
+            <tr>
+              <td><strong><code>dense_dust</code></strong></td>
+              <td class="val-muted">10.0% (2/20)</td>
+              <td>0.0% (0/20)</td>
+              <td class="val-best">20.0% (4/20)</td>
+              <td>1.55 → 2.10</td>
+              <td>8 → 8</td>
+            </tr>
+            <tr>
+              <td><strong><code>dust_low_light</code></strong> (not trained on)</td>
+              <td class="val-muted">0.0% (0/20)</td>
+              <td>0.0% (0/20)</td>
+              <td>0.0% (0/20)</td>
+              <td>0.65 → 0.90</td>
+              <td>5 → 13</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p class="section-sub" style="margin-top: 18px; max-width: none;">
+        <strong>Reading the numbers:</strong> across the three trained weathers, full clears rose from 24/60 to 35/60. The first run and the rerun use the same weights and seeds, and their gap is within chance at 20 episodes, so a single weather's result is uncertain by a few episodes.
+      </p>
+      <p class="section-sub" style="margin-top: 10px; max-width: none;">
+        <strong>What still fails:</strong> dust hides the color that separates grey rock from red ore. In dust plus low light, System-2 aimed at the wrong pile in 39 of 60 test scenes, but in 0 of 60 when only LiDAR and radar were degraded. Every contaminating scoop followed a wrong-pile target, so the better-scooping RL policy also contaminates more there (5 → 13 episodes). The next fix belongs in perception, not control.
+      </p>
+    </section>
+
     <!-- SECTION 4: Engineering Forensics -->
     <section id="forensics">
       <div class="section-head">
@@ -2019,7 +2112,7 @@
 
   <div class="container">
     <footer>
-      <div>Built by <strong style="color: var(--text-muted);">Xusheng Guo</strong> · VLA Quarry Benchmark (v1.0 → v2.1)</div>
+      <div>Built by <strong style="color: var(--text-muted);">Xusheng Guo</strong> · VLA Quarry Benchmark (v1.0 → v2.2 + Residual RL)</div>
       <div class="footer-links">
         <a href="https://github.com/guohere/vla-quarry-benchmark" target="_blank" rel="noopener">GitHub</a>
         <a href="https://huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla" target="_blank" rel="noopener">Hugging Face</a>
