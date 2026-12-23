@@ -2,7 +2,7 @@
 
 Records and composes side-by-side MP4 rollouts on the EXACT same randomized quarry seed
 and task prompt across all three v2.1 multi-cycle configurations:
-  1. Physics Ceiling — Multi-Cycle Scripted Expert (Oracle-S2)
+  1. Hand-Coded Reference Controller (told exact rock positions)
   2. Strategy 2a (Hybrid) — Oracle-S2 3D Residual + SmolVLA (n=15)
   3. Strategy 2a (Hybrid) — BEV-S2 3D Residual + SmolVLA (n=15, Zero GT)
 
@@ -422,7 +422,7 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Use Expert for all 3 panels (CPU smoke test).")
     args = parser.parse_args()
 
-    print(f"[render_multicycle] Recording Expert ceiling (seed={args.seed}, task={args.task_id})...")
+    print(f"[render_multicycle] Recording hand-coded reference (seed={args.seed}, task={args.task_id})...")
     r_expert = record_single_multicycle_rollout(
         runner=ExpertPolicyRunner(name="ScriptedExpert"),
         supervisor=OracleSystem2Supervisor(),
@@ -478,7 +478,7 @@ def main() -> None:
 
     out_path = compose_three_way_video(
         rollouts=[
-            ("1. Multi-Cycle Expert", "Physics Ceiling | 85% 4/4 (3.85/4)", ACCENT_PURPLE, r_expert),
+            ("1. Hand-Coded Reference", "Told exact rock positions | 85% 4/4", ACCENT_PURPLE, r_expert),
             ("2. Oracle-S2 3D Res + SmolVLA", f"Hybrid n={args.n_action_steps} | 45% 4/4 (3.25/4)", ACCENT_GREEN, r_oracle),
             ("3. BEV-S2 3D Res + SmolVLA", f"Zero-GT n={args.n_action_steps} | 10% 4/4 (2.15/4)", ACCENT_BLUE, r_bev),
         ],

@@ -12,9 +12,11 @@
 
 ## 1. Stage 1 (Zero-Retrain) → Stage 2 (+5k Scattered-Rock FT, `n_action_steps=50`)
 
+> **Hand-Coded Reference Controller:** a hand-written program (`src/data/scripted_expert.py`) that reads the exact rock positions from the simulator, converts bucket waypoints to joint angles with inverse kinematics, and repeats a fixed scoop-and-dump sequence for up to 4 cycles. It does not learn. Earlier versions of this report called it the "Multi-Cycle Scripted Expert".
+
 | System Configuration | 4/4 Full Clear (%) | >=1 Rock Success (%) | Mean Rocks (/4) | Mean Cycles | S2 Acc (%) | S2 Early-Stop (FN) | S2 False-Loop (FP) | Contamination |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Multi-Cycle Scripted Expert (Oracle-S2)** | **85.0%** *(17/20)* | **100.0%** | **3.85 / 4.00** | 2.30 | 100.0% | 0 | 0 | 0 |
+| **Hand-Coded Reference Controller (told rock positions)** | **85.0%** *(17/20)* | **100.0%** | **3.85 / 4.00** | 2.30 | 100.0% | 0 | 0 | 0 |
 | **Stage 1: Oracle-S2 + SmolVLA (10k, zero-retrain)** | 0.0% *(0/20)* | 75.0% *(15/20)* | 1.10 / 4.00 | 4.00 | 100.0% | 0 | 0 | 0 |
 | **Stage 1: BEV-S2 + SmolVLA (10k, zero-retrain)** | 0.0% *(0/20)* | 60.0% *(12/20)* | 0.90 / 4.00 | 3.20 | **91.4%** | 6 | 0 | 0 |
 | **Stage 2: Oracle-S2 + SmolVLA (+5k FT, `n=50`)** | **10.0%** *(2/20)* | **80.0%** *(16/20)* | **1.75 / 4.00** *(+59%)* | 3.80 | 100.0% | 0 | 0 | 0 |
@@ -51,7 +53,7 @@ To test whether open-loop 50-step (`5.0 s`) chunk blindness caused the `10%` 4/4
 
 | System Configuration | `cleared_4of4` | `out_of_range_scatter` | `sparse_pile_stall` | `s2_early_stop` | `cycle1_failed` | `contamination` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Multi-Cycle Scripted Expert (Oracle-S2)** | 17 | 3 | 0 | 0 | 0 | 0 |
+| **Hand-Coded Reference Controller (told rock positions)** | 17 | 3 | 0 | 0 | 0 | 0 |
 | **Stage 1: Oracle-S2 + SmolVLA (10k, `n=50`)** | 0 | 10 | 0 | 0 | 10 | 0 |
 | **Stage 1: BEV-S2 + SmolVLA (10k, `n=50`)** | 0 | 5 | 0 | 6 | 9 | 0 |
 | **Stage 2: Oracle-S2 + SmolVLA (+5k FT, `n=50`)** | 2 | 10 | 0 | 0 | 8 | 0 |
@@ -82,7 +84,7 @@ System-1 stays frozen at `smolvla_stage2_multicycle/latest`. System-2 is retrain
 | `dust_low_light` | 0 | 1 | 0 | 2 | 9 | 8 |
 
 - **Second camera matters:** the same v2.2 training with only the ego camera (`gap1_bev_s2_v22_n15`) reached just `5.0%` 4/4 with 11 contaminated episodes in clean weather.
-- **Clean:** zero-GT BEV-S2 went from `10.0%` to `70.0%` 4/4, passing the earlier Oracle-S2 residual run (`45.0%`) and approaching the scripted expert (`85.0%`).
+- **Clean:** zero-GT BEV-S2 went from `10.0%` to `70.0%` 4/4, passing the earlier Oracle-S2 residual run (`45.0%`) and approaching the hand-coded reference controller (`85.0%`).
 - **Dust:** System-2's rocks-remaining accuracy holds at `94.7%`, but that metric ignores where it aims. Section 6 shows that it often targets the wrong pile in dust.
 - These numbers use a **dual-camera** System-2, so they must not be mixed with the v2.0 `ego_camera_only` perception table in the README.
 
@@ -143,6 +145,6 @@ A cycle "aims at the wrong pile" when System-2's target is closer to the other m
 
 ## Key Causal Factorization Takeaways
 
-1. **Metric 3D `(x, y)` Grounding Shatters the Pure-RGB Ceiling Without Retraining:** Keeping the exact same 450M SmolVLA weights frozen and injecting System-2's metric 3D `(x, y)` dig-phase residual (`Oracle-S2 3D Residual + SmolVLA`) jumped 4/4 full clears **`9×`** (`5.0% → 45.0%`), lifted `>=1`-rock success to **`100.0%` (20/20)**, and boosted mean rocks to **`3.25 / 4.00`** (`84%` of the `3.85/4` physics oracle expert, `0` contamination). SmolVLA's motor skill was already strong; pure-RGB 2D→3D coordinate estimation on displaced 7 cm boulders was the true bottleneck.
+1. **Metric 3D `(x, y)` Grounding Shatters the Pure-RGB Ceiling Without Retraining:** Keeping the exact same 450M SmolVLA weights frozen and injecting System-2's metric 3D `(x, y)` dig-phase residual (`Oracle-S2 3D Residual + SmolVLA`) jumped 4/4 full clears **`9×`** (`5.0% → 45.0%`), lifted `>=1`-rock success to **`100.0%` (20/20)**, and boosted mean rocks to **`3.25 / 4.00`** (`84%` of the `3.85/4` hand-coded reference controller, `0` contamination). SmolVLA's motor skill was already strong; pure-RGB 2D→3D coordinate estimation on displaced 7 cm boulders was the true bottleneck.
 2. **Clean Separation of System-1 vs. System-2 Bottlenecks:** Under zero-GT `BEV-S2 3D Residual + SmolVLA`, mean rocks climbed from `0.90` (Stage 1) → `1.65` (Stage 2) → **`2.15 / 4.00`** (`+139%` overall, `85.0%` `>=1` rock), while the gap to `Oracle-S2 3D Residual` (`45%` / `3.25`) cleanly isolates **System-2's 3D centroid resolution on isolated 7 cm stones** (`10 cm` voxel grid + `6` early-stop FNs).
 3. **v2.2 Closed the Clean-Weather Perception Gap; Dust Is Still a System-2 Problem:** Better System-2 training data, dual cameras and soft centroids took zero-GT 4/4 clears from `10.0%` to `70.0%`. A residual policy then improved scooping in all three trained weathers. In dust, contamination comes entirely from System-2 aiming at the wrong pile, which its rocks-remaining accuracy (`94.7%`) does not reveal.

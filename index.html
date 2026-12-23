@@ -899,10 +899,74 @@
       box-shadow: 0 24px 80px rgba(0, 0, 0, 0.85);
     }
 
+    /* ---- Hero progression ---- */
+    .progress-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      text-align: left;
+    }
+    .progress-head h2 { font-size: 1.3rem; margin: 0 0 4px; }
+    .progress-head p { margin: 0; font-size: 0.9rem; color: var(--text-muted); }
+    .progress-head > div { flex: 1 1 260px; }
+    #progressToggle { border: 1px solid var(--border-strong); color: var(--text); }
+    .callout a, .video-switch-head a { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+    .progress-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      text-align: left;
+    }
+    .progress-card {
+      --accent: var(--blue);
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 10px 10px 14px;
+    }
+    .progress-card.rose { --accent: var(--rose); }
+    .progress-card.amber { --accent: var(--amber); }
+    .progress-card.green { --accent: var(--green); border-color: rgba(45, 212, 191, 0.45); }
+    .progress-media { position: relative; }
+    .progress-media video {
+      display: block;
+      width: 100%;
+      aspect-ratio: 1;
+      border-radius: 10px;
+      background: #0a0d14;
+    }
+    .progress-count {
+      position: absolute;
+      left: 8px;
+      bottom: 8px;
+      padding: 3px 10px;
+      border-radius: var(--pill);
+      background: rgba(10, 12, 18, 0.86);
+      color: #ffffff;
+      font-size: 0.76rem;
+      font-weight: 650;
+      font-variant-numeric: tabular-nums;
+    }
+    .progress-card h3 { margin: 12px 4px 4px; font-size: 0.95rem; }
+    .progress-card p { margin: 0 4px 12px; font-size: 0.8rem; line-height: 1.45; color: var(--text-muted); }
+    .progress-stat { margin: auto 4px 0; font-size: 0.82rem; color: var(--text); }
+    .progress-stat strong { font-size: 1.35rem; color: var(--accent); }
+    .progress-stat span { display: block; font-size: 0.76rem; color: var(--text-muted); }
+    .progress-note { margin: 12px 4px 0; font-size: 0.8rem; color: var(--text-muted); text-align: left; }
+    .plain-steps { margin: 10px 0 12px; padding-left: 20px; font-size: 0.87rem; line-height: 1.55; color: var(--text-muted); }
+    .plain-steps li { margin-bottom: 5px; }
+    .plain-steps strong { color: var(--text); }
+
     /* ---- Responsive ---- */
     @media (max-width: 900px) {
       .kpi-grid { grid-template-columns: repeat(2, 1fr); }
       .filmstrip { grid-template-columns: repeat(2, 1fr); }
+      .progress-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .visual-grid-2, .grid-2, .forensics-grid, .delta-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 560px) {
@@ -966,15 +1030,98 @@
         </a>
       </div>
 
-      <!-- Hero Showcase + Filmstrip -->
-      <div id="showcase" class="hero-showcase">
+      <!-- Hero: step-by-step progression -->
+      <div id="showcase" class="hero-showcase" style="max-width: none;">
+        <div class="progress-head">
+          <div>
+            <h2>From pretrained model to final system</h2>
+            <p>The same simulated scene at four stages of development. Prompt: “scoop the grey rocks into the left hopper”. The goal is to move all 4 target rocks.</p>
+          </div>
+          <button id="progressToggle" class="tab-btn" type="button">Pause</button>
+        </div>
+        <div class="progress-grid">
+          <article class="progress-card rose" data-stage="pretrained">
+            <div class="progress-media">
+              <video muted loop playsinline preload="auto" poster="assets/web/progress_1_pretrained.jpg" aria-label="Pretrained SmolVLA: simulated rollout">
+                <source src="assets/web/progress_1_pretrained.mp4" type="video/mp4" />
+              </video>
+              <span class="progress-count">0/4 rocks</span>
+            </div>
+            <h3>Pretrained SmolVLA</h3>
+            <p>Before any fine-tuning. It moves the arm but has never seen this loader.</p>
+            <div class="progress-stat"><strong>0%</strong> full clears<span>0.00 of 4 rocks on average</span></div>
+          </article>
+          <article class="progress-card amber" data-stage="finetuned">
+            <div class="progress-media">
+              <video muted loop playsinline preload="auto" poster="assets/web/progress_2_finetuned.jpg" aria-label="+ Fine-tuning: simulated rollout">
+                <source src="assets/web/progress_2_finetuned.mp4" type="video/mp4" />
+              </video>
+              <span class="progress-count">0/4 rocks</span>
+            </div>
+            <h3>+ Fine-tuning</h3>
+            <p>10,000 training steps on demonstrations. It scoops using two cameras only.</p>
+            <div class="progress-stat"><strong>0%</strong> full clears<span>0.90 of 4 rocks on average</span></div>
+          </article>
+          <article class="progress-card blue" data-stage="v22">
+            <div class="progress-media">
+              <video muted loop playsinline preload="auto" poster="assets/web/progress_3_v22.jpg" aria-label="+ 3D perception (v2.2): simulated rollout">
+                <source src="assets/web/progress_3_v22.mp4" type="video/mp4" />
+              </video>
+              <span class="progress-count">0/4 rocks</span>
+            </div>
+            <h3>+ 3D perception (v2.2)</h3>
+            <p>More training on scattered rocks, and a camera, LiDAR and radar model that aims each scoop.</p>
+            <div class="progress-stat"><strong>60%</strong> full clears<span>3.20 of 4 rocks on average</span></div>
+          </article>
+          <article class="progress-card green" data-stage="final">
+            <div class="progress-media">
+              <video muted loop playsinline preload="auto" poster="assets/web/progress_4_final.jpg" aria-label="+ Residual RL (final): simulated rollout">
+                <source src="assets/web/progress_4_final.mp4" type="video/mp4" />
+              </video>
+              <span class="progress-count">0/4 rocks</span>
+            </div>
+            <h3>+ Residual RL (final)</h3>
+            <p>A small policy trained by trial and error corrects the joint commands.</p>
+            <div class="progress-stat"><strong>75%</strong> full clears<span>3.50 of 4 rocks on average</span></div>
+          </article>
+        </div>
+        <p class="progress-note">
+          MuJoCo simulation at 4× speed, not real hardware. This scene (seed 5372) was picked because it shows the steps clearly. The figures under each video cover 20 unseen scenes in clear weather, the same 20 for every stage.
+        </p>
+      </div>
+
+      <!-- 4-Column KPI Strip -->
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-val c-green">70.0%</div>
+          <div class="kpi-label"><strong>v1.0 Unseen-Layout Success</strong><br>11× Counterfactual Switch (5% → 55%) · 77.8 Hz on L4</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val c-blue">+65 pp</div>
+          <div class="kpi-label"><strong>Harsh-Weather Gain</strong><br>0% → 60–65% under <code>dust_haze</code> &amp; <code>low_light</code></div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val c-amber">798.2 FPS</div>
+          <div class="kpi-label"><strong>v2.0 TensorRT 10 FP16 BEV</strong><br>1.25 ms latency · 5.17× vs FP32 · 100.0% voxel parity</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val c-purple">75% / 80%</div>
+          <div class="kpi-label"><strong>v2.2 + Residual RL, All 4 Rocks Cleared</strong><br>clean / low light, zero GT · same-seed baseline: 60% / 60%</div>
+        </div>
+      </div>
+      <!-- Earlier component demos + filmstrip -->
+      <div id="component-demos" class="hero-showcase">
+        <div class="progress-head">
+          <h2>Earlier component demos</h2>
+          <p>Single-scoop SmolVLA (v1.0) and the sensor suite (v2.0), before multi-cycle clearing.</p>
+        </div>
         <div class="stage-frame">
           <div class="stage-badge-row">
             <span id="stageLeftTag" class="float-tag accent-rose">LEFT: Baseline SmolVLA (0% under dust_haze)</span>
             <span id="stageRightTag" class="float-tag accent-green">RIGHT: SmolVLA + Vision Aug (60% under dust_haze)</span>
           </div>
           <div class="stage-media-wrap">
-            <img id="stageImg" src="assets/before_after_dust_haze.gif" alt="Before vs After SmolVLA under quarry dust haze" data-zoomable />
+            <img id="stageImg" loading="lazy" src="assets/before_after_dust_haze.gif" alt="Before vs After SmolVLA under quarry dust haze" data-zoomable />
           </div>
         </div>
 
@@ -1038,25 +1185,6 @@
         </div>
       </div>
 
-      <!-- 4-Column KPI Strip -->
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-val c-green">70.0%</div>
-          <div class="kpi-label"><strong>v1.0 Unseen-Layout Success</strong><br>11× Counterfactual Switch (5% → 55%) · 77.8 Hz on L4</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-val c-blue">+65 pp</div>
-          <div class="kpi-label"><strong>Harsh-Weather Gain</strong><br>0% → 60–65% under <code>dust_haze</code> &amp; <code>low_light</code></div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-val c-amber">798.2 FPS</div>
-          <div class="kpi-label"><strong>v2.0 TensorRT 10 FP16 BEV</strong><br>1.25 ms latency · 5.17× vs FP32 · 100.0% voxel parity</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-val c-purple">75% / 80%</div>
-          <div class="kpi-label"><strong>v2.2 + Residual RL, All 4 Rocks Cleared</strong><br>clean / low light, zero GT · same-seed baseline: 60% / 60%</div>
-        </div>
-      </div>
     </div>
   </header>
 
@@ -1267,7 +1395,7 @@
             </thead>
             <tbody>
               <tr>
-                <td><strong>Scripted Expert (Oracle)</strong></td>
+                <td><strong>Hand-Coded Reference Controller (told rock positions)</strong></td>
                 <td class="val-muted">100.0% (40/40)</td>
                 <td class="val-muted">100.0%</td>
                 <td class="val-muted">~185</td>
@@ -1673,7 +1801,7 @@
         <div class="delta-card">
           <div class="label">Strategy 2a · Oracle-S2 3D Residual + SmolVLA</div>
           <div class="big"><span style="color: var(--text-soft);">5%</span> → <span style="color: var(--green);">45.0% (4/4)</span></div>
-          <div class="note"><strong>3.25 / 4.00 mean rocks</strong> (84% of physics expert), <strong>100.0% ≥1 rock (20/20)</strong>, <strong>0 contamination</strong> at <code>33.9 Hz</code> with zero retraining.</div>
+          <div class="note"><strong>3.25 / 4.00 mean rocks</strong> (84% of the hand-coded reference), <strong>100.0% ≥1 rock (20/20)</strong>, <strong>0 contamination</strong> at <code>33.9 Hz</code> with zero retraining.</div>
         </div>
         <div class="delta-card">
           <div class="label">Strategy 2a · BEV-S2 3D Residual + SmolVLA (Zero GT)</div>
@@ -1687,27 +1815,40 @@
         </div>
       </div>
 
+      <!-- Plain explanation of the reference controller -->
+      <div id="reference-controller" class="callout" style="margin: 0 0 22px;">
+        <strong>What is the Hand-Coded Reference Controller?</strong>
+        It is a program written by hand, with no learning. The simulator tells it exactly where every rock is, so it shows how well the task can be done when finding the rocks is not a problem. It works like this:
+        <ol class="plain-steps">
+          <li><strong>Look up the rocks.</strong> It reads the positions of the remaining target rocks from the simulator and picks the largest group.</li>
+          <li><strong>Work out the joint angles.</strong> Geometry (inverse kinematics) converts bucket positions into base, turret, boom, stick and bucket angles.</li>
+          <li><strong>Play a fixed sequence.</strong> Line up, lower, scoop, curl, lift, swing to the requested hopper, dump and shake. When 1 or 2 rocks are left, it uses a faster, flatter scoop so they don't roll away.</li>
+          <li><strong>Return and repeat.</strong> It goes home, checks what is left and plans again, for up to 4 cycles.</li>
+        </ol>
+        It clears all 4 rocks in 17 of 20 scenes. SmolVLA was fine-tuned on demonstrations recorded from this controller, but has to work from camera images and an instruction. The reference is a yardstick, not an upper limit. <a href="https://github.com/guohere/vla-quarry-benchmark/blob/master/src/data/scripted_expert.py" target="_blank" rel="noopener">Read the code</a>.
+      </div>
+
       <!-- 3-Way Synchronized Multi-Cycle Video Showcase -->
       <div class="figure-card">
         <div class="video-switch-head">
           <div>
             <strong style="font-size: 0.96rem; letter-spacing: -0.015em;">Live 3-Way Side-by-Side Rollouts (Exact Same Quarry Seed &amp; Prompt)</strong>
             <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">
-              Compare <strong>Multi-Cycle Expert</strong> vs. <strong>Oracle-S2 3D Residual + SmolVLA</strong> vs. <strong>BEV-S2 3D Residual + SmolVLA (Zero GT)</strong> live at 2× speed.
+              Compare the <strong><a href="#reference-controller">Hand-Coded Reference Controller</a></strong> vs. <strong>Oracle-S2 3D Residual + SmolVLA</strong> vs. <strong>BEV-S2 3D Residual + SmolVLA (Zero GT)</strong> live at 2× speed.
             </div>
           </div>
           <div class="tab-bar" id="mcVideoBar" style="margin-bottom: 0;">
             <button class="tab-btn active" type="button"
               data-video="assets/web/multicycle_3way_seed5217.mp4"
               data-poster="assets/web/poster_mc_5217.jpg"
-              data-caption="<strong>Seed 5217 — All 4/4 Boulders Cleared vs. BEV Scatter Miss:</strong> Both <em>Multi-Cycle Expert</em> and <em>Oracle-S2 3D Residual + SmolVLA</em> clear all 4/4 red ore boulders cleanly in 2 cycles (zero contamination), while zero-GT <em>BEV-S2</em> clears 2/4 and misses the last 2 displaced boulders behind the pad."
+              data-caption="<strong>Seed 5217 — All 4/4 Boulders Cleared vs. BEV Scatter Miss:</strong> Both the <em>Hand-Coded Reference Controller</em> and <em>Oracle-S2 3D Residual + SmolVLA</em> clear all 4/4 red ore boulders cleanly in 2 cycles (zero contamination), while zero-GT <em>BEV-S2</em> clears 2/4 and misses the last 2 displaced boulders behind the pad."
               data-chip="4/4 in 2 cycles vs. 2/4">
               Seed 5217 · 4/4 Clear Contrast
             </button>
             <button class="tab-btn" type="button"
               data-video="assets/web/multicycle_3way_seed5124.mp4"
               data-poster="assets/web/poster_mc_5124.jpg"
-              data-caption="<strong>Seed 5124 — Hard Failure Modes Side-by-Side:</strong> Illustrates both real taxonomy failure modes on the exact same scene: runaway <code>out_of_range_scatter</code> (Expert 3/4, Oracle-S2 1/4) and System-2 <code>s2_early_stop</code> (BEV-S2 stops after Cycle 1 at 2/4 while 2 small grey rocks remain)."
+              data-caption="<strong>Seed 5124 — Hard Failure Modes Side-by-Side:</strong> Illustrates both real taxonomy failure modes on the exact same scene: runaway <code>out_of_range_scatter</code> (Hand-Coded Reference 3/4, Oracle-S2 1/4) and System-2 <code>s2_early_stop</code> (BEV-S2 stops after Cycle 1 at 2/4 while 2 small grey rocks remain)."
               data-chip="Scatter &amp; S2 Early-Stop">
               Seed 5124 · Failure Modes
             </button>
@@ -1717,7 +1858,7 @@
           <source id="mcVideoSrc" src="assets/web/multicycle_3way_seed5217.mp4" type="video/mp4" />
         </video>
         <div class="figure-caption">
-          <span id="mcVideoCaption"><strong>Seed 5217 — All 4/4 Boulders Cleared vs. BEV Scatter Miss:</strong> Both <em>Multi-Cycle Expert</em> and <em>Oracle-S2 3D Residual + SmolVLA</em> clear all 4/4 red ore boulders cleanly in 2 cycles (zero contamination), while zero-GT <em>BEV-S2</em> clears 2/4 and misses the last 2 displaced boulders behind the pad.</span>
+          <span id="mcVideoCaption"><strong>Seed 5217 — All 4/4 Boulders Cleared vs. BEV Scatter Miss:</strong> Both the <em>Hand-Coded Reference Controller</em> and <em>Oracle-S2 3D Residual + SmolVLA</em> clear all 4/4 red ore boulders cleanly in 2 cycles (zero contamination), while zero-GT <em>BEV-S2</em> clears 2/4 and misses the last 2 displaced boulders behind the pad.</span>
           <span id="mcVideoChip" class="stat-chip">4/4 in 2 cycles vs. 2/4</span>
         </div>
       </div>
@@ -1742,7 +1883,7 @@
           </thead>
           <tbody>
             <tr>
-              <td><strong>Multi-Cycle Scripted Expert (Oracle-S2)</strong></td>
+              <td><strong>Hand-Coded Reference Controller (told rock positions)</strong></td>
               <td class="val-muted">85.0% (17/20)</td>
               <td class="val-muted">100.0%</td>
               <td class="val-muted">3.85 / 4.00</td>
@@ -1854,7 +1995,7 @@
           </thead>
           <tbody>
             <tr>
-              <td><strong>Multi-Cycle Scripted Expert</strong></td>
+              <td><strong>Hand-Coded Reference Controller</strong></td>
               <td class="val-muted">17</td>
               <td>3</td>
               <td>0</td>
@@ -1934,7 +2075,7 @@
         <div class="delta-card">
           <div class="label">Clean · 4/4 Full Clear</div>
           <div class="big"><span style="color: var(--text-soft);">60%</span> → <span style="color: var(--green);">75.0%</span></div>
-          <div class="note"><strong>3.50 / 4.00 mean rocks</strong> and <strong>0 contamination</strong>. The scripted expert with perfect perception reaches 85%.</div>
+          <div class="note"><strong>3.50 / 4.00 mean rocks</strong> and <strong>0 contamination</strong>. The hand-coded reference, which is told every rock position, reaches 85%.</div>
         </div>
         <div class="delta-card">
           <div class="label">Low Light · 4/4 Full Clear</div>
@@ -2068,7 +2209,7 @@
             <span class="stat-chip">Physics</span>
           </div>
           <p>
-            Multi-cycle rollouts exposed two hidden physics bugs: a 2-phase retract snagged on the <code>0.42 m</code> flared hopper rim (<code>qpos err 1.22 → 0.069</code> via 3-phase vertical clearance), and slow 32-step pushes snowplowed single unbraced boulders (<code>0% → 85.0%</code> 4/4 expert clear via a flat-floor 5-step inertial undercut, zero XML changes).
+            Multi-cycle rollouts exposed two hidden physics bugs: a 2-phase retract snagged on the <code>0.42 m</code> flared hopper rim (<code>qpos err 1.22 → 0.069</code> via 3-phase vertical clearance), and slow 32-step pushes snowplowed single unbraced boulders (<code>0% → 85.0%</code> 4/4 clear for the hand-coded reference via a flat-floor 5-step inertial undercut, zero XML changes).
           </p>
         </div>
 
@@ -2274,6 +2415,28 @@
       }
     });
     // 7. v2.1 3-Way Multi-Cycle Video Switcher
+    // Hero progression: keep the four rollouts in step and count rocks as they land.
+    const progressRockTimes = { pretrained: [], finetuned: [10.6], v22: [4, 4], final: [4.2, 4.2, 9.5, 9.5] };
+    const progressCards = [...document.querySelectorAll('.progress-card')];
+    const progressVideos = progressCards.map(c => c.querySelector('video'));
+    const progressToggle = document.getElementById('progressToggle');
+    if (progressVideos.length && progressToggle) {
+      const lead = progressVideos[0];
+      const setPlaying = (on) => {
+        progressVideos.forEach(v => on ? v.play().catch(() => {}) : v.pause());
+        progressToggle.textContent = on ? 'Pause' : 'Play';
+      };
+      lead.addEventListener('timeupdate', () => {
+        progressVideos.forEach((v, i) => {
+          if (i && v.readyState > 1 && Math.abs(v.currentTime - lead.currentTime) > 0.25) v.currentTime = lead.currentTime;
+          const n = progressRockTimes[progressCards[i].dataset.stage].filter(t => t <= lead.currentTime).length;
+          progressCards[i].querySelector('.progress-count').textContent = `${n}/4 rocks`;
+        });
+      });
+      progressToggle.addEventListener('click', () => setPlaying(lead.paused));
+      setPlaying(!window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    }
+
     const mcVideoBar = document.getElementById('mcVideoBar');
     const mcVideo = document.getElementById('mcVideo');
     const mcVideoSrc = document.getElementById('mcVideoSrc');

@@ -6,7 +6,22 @@ An end-to-end **Vision-Language-Action (VLA)** robotics benchmark built with **M
 
 ---
 
-## Demo Preview & Before/After Robustness Showcase
+## Demo: From Pretrained Model to Final System
+
+![The same simulated scene at four stages of development](assets/progression.gif)
+
+The same MuJoCo scene (seed `5372`, 4x speed) at four stages of development. The goal is to move all 4 target rocks. This is simulation, not real hardware, and the scene was picked because it shows the steps clearly. The table covers 20 unseen seeds (`seed=5000`, clean weather), the same 20 for every stage:
+
+| Stage | What was added | 4/4 Full Clear | Mean Rocks (/4) |
+| :--- | :--- | :---: | :---: |
+| 1. Pretrained SmolVLA | `lerobot/smolvla_base` weights, no fine-tuning | 0% *(0/20)* | 0.00 |
+| 2. Fine-tuned SmolVLA (v1) | 10k steps on demonstrations, two cameras only | 0% *(0/20)* | 0.90 |
+| 3. + 3D perception (v2.2) | +5k steps on scattered rocks, replanning every 15 steps, camera + LiDAR + radar System-2 that aims each scoop | 60% *(12/20)* | 3.20 |
+| **4. + Residual RL (final)** | Small PPO policy that corrects the joint commands | **75%** *(15/20)* | **3.50** |
+
+Stage 3 is the baseline rerun that shares its sampling noise with stage 4; the first published v2.2 run scored 70%. Reproduce the recording with [`src/eval/render_progression.py`](src/eval/render_progression.py).
+
+## Earlier Component Demos
 
 ### Side-by-Side Before vs. After Visual Augmentation (`dust_haze` Stress Test)
 Identical initial quarry scene & dust degradation — **Left:** Baseline SmolVLA (clean training only) vs. **Right:** SmolVLA + Vision Augmentation:
@@ -58,7 +73,9 @@ flowchart LR
    - Articulated tracked loader (`base_x`, `turret_yaw`, `boom_pitch`, `stick_pitch`, `bucket_curl`) with a composite concave scoop bucket and beveled low-friction cutting lip.
    - Two randomized material clusters (`grey_rock` and `red_ore`, `±0.12 m` jitter) and two color/shape-coded dump hoppers (`left_hopper` amber square beacon, `right_hopper` cobalt round beacon).
    - **Spatial Alignment Design:** Both `overhead_cam` and `cabin_cam` share the same left/right orientation (`+Y = LEFT`, `-Y = RIGHT`) to preserve zero-shot spatial alignment with `SmolVLM`.
-2. **Closed-Form Analytical-IK Expert & `LeRobotDataset` Pipeline (`src/data/`):**
+2. **Hand-Coded Reference Controller (Closed-Form IK) & `LeRobotDataset` Pipeline (`src/data/`):**
+   - **What it is:** a hand-written program with no learning. It reads the exact rock positions from the simulator, uses inverse kinematics to turn bucket positions into joint angles, and plays a fixed sequence: line up, lower, scoop, curl, lift, swing to the hopper, dump, shake.
+   - **Multi-cycle use:** it returns home, checks what is left and plans again, for up to 4 cycles, with a faster, flatter scoop for the last 1-2 rocks. It records SmolVLA's training demonstrations and serves as a yardstick (85% 4/4), not an upper limit.
    - 7-phase minimum-jerk trajectory planner achieving **>95% success** with zero cross-contamination across randomized layouts.
    - Direct export to Hugging Face `LeRobotDataset` format (plus a lightweight schema-identical local backend for fast CPU dry-runs).
 3. **Model-Agnostic Policy Training, Selective PEFT/LoRA & Experiment Tracking (`src/policies/registry.py`, `src/train/train_policy.py`):**
@@ -83,13 +100,13 @@ python -m venv .venv
 # Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install mujoco gymnasium numpy scipy opencv-python-headless imageio imageio-ffmpeg pillow pytest torch
 
-# Run unit & physics smoke tests (>95% expert success, dual-cam shapes, SmolVLA batch schema)
+# Run unit & physics smoke tests (>95% hand-coded reference success, dual-cam shapes, SmolVLA batch schema)
 pytest -v tests/test_pipeline.py
 
 # Collect a 4-episode dry-run dataset locally
 python -m src.data.collect_demos --dry-run --output-dir ./outputs
 
-# Render a split-screen expert demo (MP4 + GIF) locally
+# Render a split-screen demo of the hand-coded reference controller (MP4 + GIF) locally
 python -m src.eval.render_demo --policy-type expert --output-dir ./outputs --filename-stem expert_demo
 ```
 
@@ -134,13 +151,13 @@ python -m src.eval.render_demo \
 
 ## Quantitative Benchmark & Visual-Robustness Ablation
 
-Evaluated on **NVIDIA L4 (24 GB)** in headless MuJoCo (`MUJOCO_GL=egl`) with 10-step settled early termination (`n_action_steps=50`, `batch_size=32`, `bf16`) on 160 balanced expert episodes (`31,040` dual-camera frames). Checkpoints, datasets, and full HD rollouts hosted on Hugging Face: [`deepfakehiddenlayer/vla-quarry-smolvla`](https://huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla).
+Evaluated on **NVIDIA L4 (24 GB)** in headless MuJoCo (`MUJOCO_GL=egl`) with 10-step settled early termination (`n_action_steps=50`, `batch_size=32`, `bf16`) on 160 balanced demonstrations from the hand-coded controller (`31,040` dual-camera frames). Checkpoints, datasets, and full HD rollouts hosted on Hugging Face: [`deepfakehiddenlayer/vla-quarry-smolvla`](https://huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla).
 
 ### 1. Overall Performance, Counterfactual Grounding & Scaling Curve
 
 | Model | Standard Success (%) | Counterfactual Switch Acc (%) | Mean Steps to Success | Mean Latency (ms) | p95 Latency (ms) | Control Loop (Hz) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Scripted Expert (Oracle)** | 100.0% *(40/40)* | 100.0% | ~185 | — | — | — |
+| **Hand-Coded Reference Controller (told rock positions)** | 100.0% *(40/40)* | 100.0% | ~185 | — | — | — |
 | **SmolVLA Baseline (5k steps)** | 20.0% | 5.0% | 176.4 | 12.30 | 5.61 | **81.3 Hz** |
 | **SmolVLA + Vision Aug (5k steps)** | 50.0% | 15.0% | — | 12.61 | 5.86 | **79.3 Hz** |
 | **SmolVLA + Vision Aug (10k steps)** | **70.0%** | **55.0%** *(11/20)* | **172.7** | 12.86 | 5.62 | **77.8 Hz** |
@@ -222,7 +239,7 @@ To test clearing **all 4/4 target boulders** without gaming bucket geometry or t
 
 | System Configuration | 4/4 Full Clear (%) | >=1 Rock Success (%) | Mean Rocks (/4) | Mean Cycles | S2 Acc (%) | S2 FN / FP | Contamination |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Multi-Cycle Scripted Expert (Oracle-S2)** | **85.0%** *(17/20)* | **100.0%** | **3.85 / 4.00** | 2.30 | 100.0% | 0 / 0 | 0 |
+| **Hand-Coded Reference Controller (told rock positions)** | **85.0%** *(17/20)* | **100.0%** | **3.85 / 4.00** | 2.30 | 100.0% | 0 / 0 | 0 |
 | **Stage 1: Oracle-S2 + SmolVLA (10k, `n=50`)** | 0.0% *(0/20)* | 75.0% *(15/20)* | 1.10 / 4.00 | 4.00 | 100.0% | 0 / 0 | 0 |
 | **Stage 1: BEV-S2 + SmolVLA (10k, `n=50`)** | 0.0% *(0/20)* | 60.0% *(12/20)* | 0.90 / 4.00 | 3.20 | **91.4%** | 6 / 0 | 0 |
 | **Stage 2: Oracle-S2 + SmolVLA (+5k FT, `n=50`)** | 10.0% *(2/20)* | 80.0% *(16/20)* | 1.75 / 4.00 *(+59%)* | 3.80 | 100.0% | 0 / 0 | 0 |
@@ -236,7 +253,7 @@ To test clearing **all 4/4 target boulders** without gaming bucket geometry or t
 
 | System Configuration | `cleared_4of4` | `out_of_range_scatter` | `sparse_pile_stall` | `s2_early_stop` | `cycle1_failed` | `contamination` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Multi-Cycle Scripted Expert (Oracle-S2)** | 17 | 3 | 0 | 0 | 0 | 0 |
+| **Hand-Coded Reference Controller (told rock positions)** | 17 | 3 | 0 | 0 | 0 | 0 |
 | **Stage 1: Oracle-S2 + SmolVLA (10k, `n=50`)** | 0 | 10 | 0 | 0 | 10 | 0 |
 | **Stage 1: BEV-S2 + SmolVLA (10k, `n=50`)** | 0 | 5 | 0 | 6 | 9 | 0 |
 | **Stage 2: Oracle-S2 + SmolVLA (+5k FT, `n=50`)** | 2 | 10 | 0 | 0 | 8 | 0 |
@@ -246,7 +263,7 @@ To test clearing **all 4/4 target boulders** without gaming bucket geometry or t
 | **Strategy 2a (Hybrid): BEV-S2 3D Residual + SmolVLA (`n=15`)** | 2 | 6 | 0 | 6 | **5** | 1 |
 
 *Key Causal Takeaways (Full Report: [`docs/stage1_multicycle_diagnostic.md`](docs/stage1_multicycle_diagnostic.md)):*
-- **Metric 3D `(x, y)` Grounding Shattered the 10% Pure-RGB Ceiling Without Retraining:** Injecting System-2's 3D dig-phase residual (`Oracle-S2 3D Residual + SmolVLA`) jumped 4/4 full clears **`9×` (`5.0% → 45.0%`)**, hit **`100.0%` `>=1`-rock success (20/20)**, and reached **`3.25 / 4.00` mean rocks** (`84%` of the `3.85/4` physics oracle expert, `0` contamination) at `33.9 Hz` — proving SmolVLA's motor skill was already strong and 2D→3D spatial grounding on displaced 7 cm stones was the true bottleneck.
+- **Metric 3D `(x, y)` Grounding Shattered the 10% Pure-RGB Ceiling Without Retraining:** Injecting System-2's 3D dig-phase residual (`Oracle-S2 3D Residual + SmolVLA`) jumped 4/4 full clears **`9×` (`5.0% → 45.0%`)**, hit **`100.0%` `>=1`-rock success (20/20)**, and reached **`3.25 / 4.00` mean rocks** (`84%` of the hand-coded reference's `3.85/4`, `0` contamination) at `33.9 Hz` — proving SmolVLA's motor skill was already strong and 2D→3D spatial grounding on displaced 7 cm stones was the true bottleneck.
 - **Zero-GT `BEV-S2 3D Residual` Climbed to `2.15 / 4.00` Rocks (`+139%` vs. Stage 1) & Cleanly Isolated System-2 Precision:** Under zero-GT 3D BEV supervision, mean rocks rose `0.90 → 1.65 → 2.15/4` (`85.0%` `>=1` rock, `88.4%` S2 acc), while the gap to `Oracle-S2 3D Residual` (`45%` / `3.25`) cleanly isolates **System-2's `10 cm`-voxel centroid resolution on isolated 7 cm boulders** — pointing directly to combining fine-grained 2D→3D unprojection (as in [`open_vocab_grounding`](https://github.com/guohere/open_vocab_grounding)) with all-weather 3D LiDAR+Radar BEV fusion.
 
 ---
@@ -262,7 +279,7 @@ v2.2 keeps the Stage 2 SmolVLA weights frozen (`smolvla_stage2_multicycle/latest
 | v2.1: BEV-S2 3D Residual + SmolVLA | 10.0% *(2/20)* | 85.0% *(17/20)* | 2.15 / 4.00 | 88.4% | 1 |
 | v2.1: Oracle-S2 3D Residual + SmolVLA | 45.0% *(9/20)* | 100.0% *(20/20)* | 3.25 / 4.00 | 100.0% | 0 |
 | **v2.2: Dual-Cam BEV-S2 3D Residual + SmolVLA** | **70.0%** *(14/20)* | **100.0%** *(20/20)* | **3.40 / 4.00** | **95.6%** | **0** |
-| Multi-Cycle Scripted Expert (Oracle-S2, reference) | 85.0% *(17/20)* | 100.0% | 3.85 / 4.00 | 100.0% | 0 |
+| Hand-Coded Reference Controller (told rock positions) | 85.0% *(17/20)* | 100.0% | 3.85 / 4.00 | 100.0% | 0 |
 
 ### 2. Closed-Loop 4-Weather Sweep (System-1 RGB and System-2 Sensors Degrade Together)
 
@@ -313,12 +330,12 @@ bash scripts/run_step2_residual_rl.sh   # download checkpoints, train (150 min b
 
 1. **Domain Randomization + Training Horizon Scaling (+55 to +65 pp across all conditions):** Clean-trained `SmolVLA Baseline` severely overfit to synthetic MuJoCo textures and lighting, collapsing to `0.0%` under `dust_haze`, `low_light`, and `cam_jitter`. Injecting quarry dust haze, low-light/glare shifts, Gaussian blur, and cab vibration (`--augment-vision`) plus scaling from `5k → 10k` steps drove clean unseen-layout success from `20.0% → 50.0% → 70.0%`, jumped **Counterfactual Prompt Switch Accuracy 11× (`5.0% → 15.0% → 55.0%`)**, and held `55%–65%` accuracy even under harsh visual degradations.
 2. **Action-Chunking Latency & Replanning Horizon (`81.3 Hz` vs `13.6 Hz`):** Because SmolVLA predicts 50-step flow-matching action chunks, 49/50 control ticks pop from the cached queue (~`5.6 ms`) while 1/50 runs the full VLM + flow-matching pass (~`350–680 ms`), explaining why `p95 = 5.62 ms < mean = 12.86 ms` (`77.8 Hz`). Empirically sweeping `--n-action-steps` on the 5k Baseline confirmed the throughput/covariate-shift tradeoff: shrinking the chunk horizon from `50 → 10` dropped control throughput **5.8×** (`79.8 Hz → 13.6 Hz`, `p95: 6.16 ms → 683.62 ms`) while slightly *reducing* accuracy (`22.5% → 20.0%` standard, `10.0% → 0.0%` counterfactual) as frequent replanning exposed the clean-trained policy to intermediate state covariate shift.
-3. **Bucket Heel Contact, Rock Retention & Settled Early Termination:** Aligning all bucket cheek plates flush with the floor, switching rock collision primitives to rounded `ellipsoid` boulders (`condim=6`) with a beveled low-friction (`μ=0.10`) cutting blade, and adding a 12-step ground-level `curl_close` phase raised scripted expert accuracy from `0% → 90% → 100.0%` (`40/40`, `2.00` rocks/scoop, `0` contamination). Adding 10-step (`1.0 s`) settled early termination cut ~60 idle post-dump frames per rollout (`mean_steps_to_success = 172.7`).
+3. **Bucket Heel Contact, Rock Retention & Settled Early Termination:** Aligning all bucket cheek plates flush with the floor, switching rock collision primitives to rounded `ellipsoid` boulders (`condim=6`) with a beveled low-friction (`μ=0.10`) cutting blade, and adding a 12-step ground-level `curl_close` phase raised the hand-coded reference's accuracy from `0% → 90% → 100.0%` (`40/40`, `2.00` rocks/scoop, `0` contamination). Adding 10-step (`1.0 s`) settled early termination cut ~60 idle post-dump frames per rollout (`mean_steps_to_success = 172.7`).
 4. **SmolVLA 3-Camera Alignment & Preprocessor Pipeline:** Pretrained `lerobot/smolvla_base` expects `camera1..3`. Mapping `overhead -> camera1`, `cabin -> camera2`, and setting `empty_cameras=1` preserves pretrained projections, while placing `overhead_cam` behind the loader keeps `+Y` as visual LEFT in both cameras. Checkpoints save `PolicyProcessorPipeline` JSONs alongside weights and auto-sync to Hugging Face Hub (`--hf-repo-id`, `--resume-from-hf`) every `2,500` steps for crash-resilient Colab runs.
 5. **AMP FP16/BF16 CenterNet Focal-Loss `NaN` Root Cause:** Calling `torch.clamp(sigmoid(hm_logits), max=1 - 1e-4)` inside `torch.amp.autocast` caused `0.9999` to round to exact `1.0` in both FP16 (max `< 1` is `0.9995`) and BF16 (`0.9961`), yielding `log(1 - 1) * 0 = (-inf) * 0 = NaN` once positive peaks grew confident. Moving `MultitaskBEVLoss` outside `autocast` in FP32 and rewriting focal loss in log-space with `F.logsigmoid(logits)` and `F.logsigmoid(-logits)` eliminated `NaN`s completely (verified via unit test at `±20.0` logits).
 6. **BatchNorm Zero-Poisoning & Honest `naive_fusion` vs `gated_fusion` Analysis:** Passing all-zero `overhead_rgb` through the shared `CameraBEVEncoder.stem` initially poisoned `BatchNorm2d` running stats toward dark images (causing `low_light` to beat `clean`!). Skipping `overhead_rgb` in `ego_camera_only` mode and moving modality dropout to **feature level** (post-BN) fixed the hierarchy completely. At 30 epochs, `naive_fusion` (`65.0%`, `28.7%` rock mIoU) slightly outperformed `gated_fusion` (`63.4%`, `21.4%`) on test despite `gated_fusion` hitting lower train loss (`0.2748` vs `0.2953`) — a classic capacity-vs-data trade-off (`+202k` gate params on 60 episodes), while `gated_fusion` delivered clean monotonic sensor-reliability monitoring (`Camera: 0.391 → 0.329`, `Radar: 0.138 → 0.175`).
 7. **Why Eager PyTorch FP16 (`9.11 ms`) Was Slower Than FP32 (`6.47 ms`) at `batch=1`:** For a compact `2.11M`-param BEV CNN at `batch=1`, eager PyTorch is CPU kernel-launch and autocast-dispatch bound rather than GPU compute bound. Static-shape **TensorRT 10 FP16** fuses Conv+BN+SiLU layers and removes Python dispatch overhead, delivering **`1.25 ms` (`798.2 FPS`, 5.17× faster)** with **100.0% 3D voxel agreement**.
-8. **Multi-Cycle Retract Clearance & Isolated-Boulder Inertial Undercut (`0% → 85.0%` 4/4 Expert Clear):** Running multi-cycle rollouts surfaced two physical failure modes invisible in single-cycle demos: (a) a naive 2-phase retract snagged the bucket on the `0.42 m` flared hopper rim (`qpos err = 1.22`); switching to a **3-phase vertical clearance lift → high slew → lower** (`return_to_home`) dropped home error to `0.069` with zero hopper contact; (b) on Cycle 1 rear boulders brace front boulders during a slow scoop, whereas 1–2 isolated unbraced `ellipsoid` boulders on flat ground rolled ahead of a slow 32-step push (`0%` 4/4 clear). Switching sparse-cleanup cycles (`<= 2` rocks) to a flat-on-floor **5-step brisk inertial undercut** + immediate curl-catch (zero XML changes) lifted the Multi-Cycle Expert to **`85.0%` 4/4 full clear (`3.85/4.00` rocks in `2.30` mean cycles, `0` contamination)**.
+8. **Multi-Cycle Retract Clearance & Isolated-Boulder Inertial Undercut (`0% → 85.0%` 4/4 Clear for the Hand-Coded Reference):** Running multi-cycle rollouts surfaced two physical failure modes invisible in single-cycle demos: (a) a naive 2-phase retract snagged the bucket on the `0.42 m` flared hopper rim (`qpos err = 1.22`); switching to a **3-phase vertical clearance lift → high slew → lower** (`return_to_home`) dropped home error to `0.069` with zero hopper contact; (b) on Cycle 1 rear boulders brace front boulders during a slow scoop, whereas 1–2 isolated unbraced `ellipsoid` boulders on flat ground rolled ahead of a slow 32-step push (`0%` 4/4 clear). Switching sparse-cleanup cycles (`<= 2` rocks) to a flat-on-floor **5-step brisk inertial undercut** + immediate curl-catch (zero XML changes) lifted the Multi-Cycle Expert to **`85.0%` 4/4 full clear (`3.85/4.00` rocks in `2.30` mean cycles, `0` contamination)**.
 
 ---
 

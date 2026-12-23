@@ -69,11 +69,11 @@ flowchart LR
     BRIDGE --> REG
 ```
 
-### 2.1 Physics Simulation & Analytical-IK Expert (`assets/quarry_loader.xml`, `src/env/`, `src/data/`)
+### 2.1 Physics Simulation & Hand-Coded Reference Controller (`assets/quarry_loader.xml`, `src/env/`, `src/data/`)
 * **5-DoF Articulated Loader:** `base_x`, `turret_yaw`, `boom_pitch`, `stick_pitch`, `bucket_curl` actuated at **10 Hz** with normalized continuous targets in `[-1, 1]`.
 * **Worksite & Task Specification:** Two randomized 4-boulder clusters (`grey_rock` and `red_ore`, `±0.12 m` XY jitter) and two color/shape-coded hoppers (`left_hopper` amber square, `right_hopper` cobalt round). Success requires $\ge 1$ target boulder settled inside the target hopper for **10 consecutive steps (`1.0 s`)** with **zero wrong-material contamination**.
 * **Camera Spatial Alignment:** Both `overhead_cam` (mounted behind the loader) and `cabin_cam` keep **`+Y` as visual LEFT and `-Y` as visual RIGHT**, preserving zero-shot spatial alignment with `SmolVLM`'s pretrained directional priors.
-* **Closed-Form Planar IK Expert:** Computes elbow-up 2-link IK (`L_boom = 0.72 m`, `L_stick = 0.62 m`, `bucket_curl = φ - (boom + stick)`) across 12 cosine-eased segments (`u(t) = 0.5(1 - cos(πt))`). Fixing bucket cheek alignment, switching to `condim=6` ellipsoid boulders with a beveled `μ=0.10` cutting blade, and adding a 12-step ground-level `curl_close` phase raised expert reliability from **`0% → 90% → 100.0%` (`40/40`, `2.00` rocks/scoop, `0` contamination)**.
+* **Hand-Coded Reference Controller (closed-form planar IK):** Computes elbow-up 2-link IK (`L_boom = 0.72 m`, `L_stick = 0.62 m`, `bucket_curl = φ - (boom + stick)`) across 12 cosine-eased segments (`u(t) = 0.5(1 - cos(πt))`). Fixing bucket cheek alignment, switching to `condim=6` ellipsoid boulders with a beveled `μ=0.10` cutting blade, and adding a 12-step ground-level `curl_close` phase raised its reliability from **`0% → 90% → 100.0%` (`40/40`, `2.00` rocks/scoop, `0` contamination)**.
 
 ### 2.2 v1 Policy Registry, SmolVLA & Selective LoRA (`src/policies/registry.py`, `src/train/train_policy.py`)
 * **Pluggable Policy Registry:** Abstracts the four architecture-specific boundaries (`rename_map`, `delta_timestamps`, `PolicyProcessorPipeline`, and selective PEFT/LoRA) behind a single `PolicyAdapter` interface supporting **`SmolVLA`** [1], **`ACT`** [2], and **`DiffusionPolicy`** [3].
@@ -103,7 +103,7 @@ To ensure fusion gains are *earned* rather than rigged, `QuarrySensorSuite` enfo
 
 | Model (`n_action_steps=50`, `bf16`) | Std Success (40 eps) | Counterfactual Switch (20 pairs) | Mean Steps | Mean Latency | p95 Latency | Loop Hz |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Scripted Expert (Oracle)** | 100.0% *(40/40)* | 100.0% | ~185 | — | — | — |
+| **Hand-Coded Reference Controller (told rock positions)** | 100.0% *(40/40)* | 100.0% | ~185 | — | — | — |
 | **SmolVLA Baseline (5k)** | 20.0% | 5.0% | 176.4 | 12.30 ms | 5.61 ms | **81.3 Hz** |
 | **SmolVLA + Vision Aug (5k)** | 50.0% | 15.0% | — | 12.61 ms | 5.86 ms | **79.3 Hz** |
 | **SmolVLA + Vision Aug (10k)** | **70.0%** | **55.0%** *(11/20)* | **172.7** | 12.86 ms | 5.62 ms | **77.8 Hz** |
