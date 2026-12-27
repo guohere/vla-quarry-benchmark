@@ -285,6 +285,7 @@ class QuarryLoaderEnv(gym.Env):
         self._step_count: int = 0
         self._grey_pile_xy = self.GREY_NOMINAL_XY.copy()
         self._red_pile_xy = self.RED_NOMINAL_XY.copy()
+        self.piles_swapped: bool = False
 
     def _init_renderer(self, height: int, width: int) -> mujoco.Renderer:
         """Create MuJoCo offscreen renderer with graceful backend fallback."""
@@ -336,6 +337,12 @@ class QuarryLoaderEnv(gym.Env):
     def get_pile_center(self, material: str) -> np.ndarray:
         positions = self.get_material_positions(material)
         return positions.mean(axis=0)
+
+    def get_nominal_pile_xy(self, material: str) -> np.ndarray:
+        """Return the nominal spawn center for ``material``, respecting ``self.piles_swapped``."""
+        if material == "grey_rock":
+            return (self.RED_NOMINAL_XY if self.piles_swapped else self.GREY_NOMINAL_XY).copy()
+        return (self.GREY_NOMINAL_XY if self.piles_swapped else self.RED_NOMINAL_XY).copy()
 
     def _in_hopper_mask(self, positions: np.ndarray, hopper: str) -> np.ndarray:
         center = self.HOPPER_CENTERS[hopper]
@@ -524,17 +531,26 @@ class QuarryLoaderEnv(gym.Env):
         self.data.qvel[self._qvel_addrs] = 0.0
         self.data.ctrl[:] = self.HOME_QPOS
 
-        # Randomize pile centers (±0.12 m jitter) unless explicitly overridden (for counterfactual tests)
+        # Randomize pile centers (±0.12 m jitter), with optional 50% side-swapping (anti-shortcut!)
+        swap_opt = options.get("swap_piles", False)
+        if swap_opt == "random":
+            self.piles_swapped = bool(self._rng.random() < 0.5)
+        else:
+            self.piles_swapped = bool(swap_opt)
+
+        grey_nom = self.RED_NOMINAL_XY if self.piles_swapped else self.GREY_NOMINAL_XY
+        red_nom = self.GREY_NOMINAL_XY if self.piles_swapped else self.RED_NOMINAL_XY
+
         jitter = float(options.get("pile_jitter", self.PILE_JITTER_M))
         if "grey_pile_xy" in options:
             self._grey_pile_xy = np.asarray(options["grey_pile_xy"], dtype=np.float64).copy()
         else:
-            self._grey_pile_xy = self.GREY_NOMINAL_XY + self._rng.uniform(-jitter, jitter, size=2)
+            self._grey_pile_xy = grey_nom + self._rng.uniform(-jitter, jitter, size=2)
 
         if "red_pile_xy" in options:
             self._red_pile_xy = np.asarray(options["red_pile_xy"], dtype=np.float64).copy()
         else:
-            self._red_pile_xy = self.RED_NOMINAL_XY + self._rng.uniform(-jitter, jitter, size=2)
+            self._red_pile_xy = red_nom + self._rng.uniform(-jitter, jitter, size=2)
 
         # Spawn 4 grey rocks and 4 red ore pieces with tiny deterministic-from-seed micro-jitter
         self._place_pile(self._grey_qpos_addrs, self._grey_pile_xy)
@@ -553,6 +569,7 @@ class QuarryLoaderEnv(gym.Env):
         info["step"] = self._step_count
         info["grey_pile_xy"] = self._grey_pile_xy.tolist()
         info["red_pile_xy"] = self._red_pile_xy.tolist()
+        info["piles_swapped"] = self.piles_swapped
         return obs, info
 
     def _place_pile(self, qpos_addrs: List[int], center_xy: np.ndarray) -> None:

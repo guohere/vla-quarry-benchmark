@@ -457,7 +457,7 @@ def _compute_scatter_metrics(
 ) -> Dict[str, Any]:
     """Measure whether remaining target boulders rolled outside the ±0.12 m training spawn box."""
     rem = env.get_remaining_material_positions(material)
-    nominal_xy = env.GREY_NOMINAL_XY if material == "grey_rock" else env.RED_NOMINAL_XY
+    nominal_xy = env.get_nominal_pile_xy(material)
     if rem.shape[0] == 0:
         return {
             "n_remaining": 0,
@@ -566,6 +566,7 @@ def run_multi_cycle_episode(
     weather_mode: str = "clean",
     use_s2_residual: bool = False,
     residual_hook: Optional[CycleResidualHook] = None,
+    swap_piles: bool = False,
 ) -> MultiCycleEpisodeResult:
     """Execute one complete multi-cycle episode under Hierarchical System-2 / System-1 control.
 
@@ -574,7 +575,11 @@ def run_multi_cycle_episode(
     """
     obs, _ = env.reset(
         seed=seed,
-        options={"task": task_id, "perturb_mode": weather_mode},
+        options={
+            "task": task_id,
+            "perturb_mode": weather_mode,
+            "swap_piles": "random" if swap_piles else False,
+        },
     )
     target_mat = env.current_task.target_material
     s2_rng = np.random.default_rng(seed + 4242)
@@ -942,6 +947,7 @@ def evaluate_configuration(
     render_cameras: bool = True,
     use_s2_residual: bool = False,
     residual_hook: Optional[CycleResidualHook] = None,
+    swap_piles: bool = False,
 ) -> Dict[str, Any]:
     """Run ``num_episodes`` randomized episodes for one ``(System-2, System-1)`` pairing."""
     env = QuarryLoaderEnv(
@@ -966,6 +972,7 @@ def evaluate_configuration(
                 weather_mode=weather_mode,
                 use_s2_residual=use_s2_residual,
                 residual_hook=residual_hook,
+                swap_piles=swap_piles,
             )
             episodes.append(res)
     finally:
@@ -1031,6 +1038,16 @@ def main() -> None:
         default=None,
         help="Step 2 residual RL actor (.pt) applied on top of System-1 + System-2 (see src/rl).",
     )
+    parser.add_argument(
+        "--swap-piles",
+        action="store_true",
+        help="Randomly swap grey_rock and red_ore left/right sides on 50%% of episodes (anti-shortcut).",
+    )
+    parser.add_argument(
+        "--use-bev-vla",
+        action="store_true",
+        help="Load BEV-in-SmolVLA Gate-2 bridge (bev_bridge.pt) for end-to-end BEV-conditioned System-1.",
+    )
     args = parser.parse_args()
 
     out_dir = Path(args.output_dir)
@@ -1056,11 +1073,26 @@ def main() -> None:
 
     # 2. Oracle-S2 + SmolVLA and BEV-S2 + SmolVLA across requested weather regimes
     if args.vla_checkpoint is not None:
-        vla_runner = SmolVLARunner(
-            args.vla_checkpoint,
-            name="SmolVLA (10k)",
-            n_action_steps=args.n_action_steps,
-        )
+        if args.use_bev_vla:
+            from src.policies.bev_smolvla import BEVSmolVLARunner
+
+            if args.bev_checkpoint is None:
+                raise ValueError("--use-bev-vla requires --bev-checkpoint for live frozen BEV extraction.")
+            vla_runner: BasePolicyRunner = BEVSmolVLARunner(
+                args.vla_checkpoint,
+                bev_checkpoint=args.bev_checkpoint,
+                name="BEV-SmolVLA (Gate1+Gate2)",
+                n_action_steps=args.n_action_steps,
+                weather_mode=weather_list[0],
+            )
+            policy_tag = "BEV-SmolVLA"
+        else:
+            vla_runner = SmolVLARunner(
+                args.vla_checkpoint,
+                name="SmolVLA (10k)",
+                n_action_steps=args.n_action_steps,
+            )
+            policy_tag = "SmolVLA"
         res_tag = " 3D Residual" if args.use_s2_residual else ""
         residual_hook: Optional[CycleResidualHook] = None
         if args.residual_checkpoint is not None:
@@ -1068,6 +1100,7 @@ def main() -> None:
 
             residual_hook = ResidualPolicyHook.from_checkpoint(args.residual_checkpoint)
             res_tag += " + RL Residual"
+        swap_tag = ", swapped" if args.swap_piles else ""
         bev_sup: Optional[BEVSystem2Supervisor] = None
         if args.bev_checkpoint is not None or args.bev_onnx is not None:
             tmp_env = QuarryLoaderEnv(control_hz=10, max_steps=100, render_cameras=True)
@@ -1084,7 +1117,7 @@ def main() -> None:
         for w_mode in weather_list:
             if not args.skip_oracle:
                 oracle_vla_summary = evaluate_configuration(
-                    label=f"Oracle-S2{res_tag} + SmolVLA ({w_mode})",
+                    label=f"Oracle-S2{res_tag} + {policy_tag} ({w_mode}{swap_tag})",
                     runner=vla_runner,
                     supervisor=OracleSystem2Supervisor(),
                     num_episodes=args.num_episodes,
@@ -1095,12 +1128,13 @@ def main() -> None:
                     render_cameras=True,
                     use_s2_residual=args.use_s2_residual,
                     residual_hook=residual_hook,
+                    swap_piles=args.swap_piles,
                 )
                 summaries.append(oracle_vla_summary)
 
             if bev_sup is not None:
                 bev_vla_summary = evaluate_configuration(
-                    label=f"BEV-S2{res_tag} + SmolVLA ({w_mode})",
+                    label=f"BEV-S2{res_tag} + {policy_tag} ({w_mode}{swap_tag})",
                     runner=vla_runner,
                     supervisor=bev_sup,
                     num_episodes=args.num_episodes,
@@ -1111,6 +1145,7 @@ def main() -> None:
                     render_cameras=True,
                     use_s2_residual=args.use_s2_residual,
                     residual_hook=residual_hook,
+                    swap_piles=args.swap_piles,
                 )
                 summaries.append(bev_vla_summary)
 

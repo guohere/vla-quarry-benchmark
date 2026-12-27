@@ -363,7 +363,7 @@ class QuarryBEVFusionNet(nn.Module):
         nn.init.constant_(self.heatmap_head.bias, -2.19)
         self.box_head = nn.Conv2d(64, num_det_classes * 6, kernel_size=1)
 
-    def forward(
+    def extract_bev_features(
         self,
         overhead_rgb: torch.Tensor,
         cabin_rgb: torch.Tensor,
@@ -373,7 +373,12 @@ class QuarryBEVFusionNet(nn.Module):
         cabin_valid: torch.Tensor,
         lidar_bev: torch.Tensor,
         radar_bev: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Run full multi-sensor BEV fusion and return ``(bev_feat, occ_logits, hm_logits, box_reg, rel)``.
+
+        ``bev_feat`` has shape ``(B, 96, 64, 64)`` and ``rel`` has shape ``(B, 3, 64, 64)``
+        (Gate-1 per-cell sensor reliability weights for camera, LiDAR, and 4D radar).
+        """
         b, _, h, w = lidar_bev.shape
         device = lidar_bev.device
         dtype = lidar_bev.dtype
@@ -447,6 +452,29 @@ class QuarryBEVFusionNet(nn.Module):
         heatmap_logits = self.heatmap_head(det_feat)  # (B, 5, H, W)
         box_reg = self.box_head(det_feat).reshape(b, self.num_det_classes, 6, h, w)
 
+        return bev_feat, occ_logits, heatmap_logits, box_reg, rel
+
+    def forward(
+        self,
+        overhead_rgb: torch.Tensor,
+        cabin_rgb: torch.Tensor,
+        overhead_grid: torch.Tensor,
+        overhead_valid: torch.Tensor,
+        cabin_grid: torch.Tensor,
+        cabin_valid: torch.Tensor,
+        lidar_bev: torch.Tensor,
+        radar_bev: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        _, occ_logits, heatmap_logits, box_reg, rel = self.extract_bev_features(
+            overhead_rgb,
+            cabin_rgb,
+            overhead_grid,
+            overhead_valid,
+            cabin_grid,
+            cabin_valid,
+            lidar_bev,
+            radar_bev,
+        )
         return occ_logits, heatmap_logits, box_reg, rel
 
 
