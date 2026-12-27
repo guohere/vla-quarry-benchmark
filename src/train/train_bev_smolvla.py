@@ -194,8 +194,13 @@ def train_bev_smolvla(args: argparse.Namespace) -> Path:
             device=str(device),
         )
 
-    # Attach zero-initialized Gate-2 BEVActionBridge onto policy.model.action_out_proj!
-    bridge = attach_bev_bridge(policy, in_channels=BEV_FEATURE_CHANNELS, num_heads=8)
+    # Attach Gate-2 BEVActionBridge onto policy.model.action_out_proj (init_gate=0.1 ensures gradient flow!)
+    bridge = attach_bev_bridge(
+        policy,
+        in_channels=BEV_FEATURE_CHANNELS,
+        num_heads=8,
+        init_gate=args.init_gate,
+    )
     bridge.to(device)
     bridge.train()
 
@@ -203,9 +208,14 @@ def train_bev_smolvla(args: argparse.Namespace) -> Path:
     vla_params = [p for p in policy.parameters() if p.requires_grad and id(p) not in bridge_param_ids]
     bridge_params = [p for p in bridge.parameters() if p.requires_grad]
 
+    freeze_vla_steps = 0 if args.dry_run else max(0, int(args.freeze_vla_steps))
+    if freeze_vla_steps > 0:
+        for p in vla_params:
+            p.requires_grad_(False)
+
     print(
         f"[train_bev_smolvla] Device={device} | Dataset={len(ds)} frames | "
-        f"SmolVLA trainable={sum(p.numel() for p in vla_params):,} | "
+        f"SmolVLA params={sum(p.numel() for p in vla_params):,} (frozen for first {freeze_vla_steps} steps) | "
         f"BEVActionBridge={sum(p.numel() for p in bridge_params):,} | "
         f"Gate2 init={bridge.gate_values()}"
     )
@@ -241,6 +251,15 @@ def train_bev_smolvla(args: argparse.Namespace) -> Path:
     data_iter = iter(loader)
 
     for step in range(1, total_steps + 1):
+        if freeze_vla_steps > 0 and step == freeze_vla_steps + 1:
+            for p in vla_params:
+                p.requires_grad_(True)
+            print(
+                f"[train_bev_smolvla] Step {step}: Unfroze SmolVLA ({sum(p.numel() for p in vla_params):,} params) "
+                f"for joint fine-tuning! Gate2={bridge.gate_values()}",
+                flush=True,
+            )
+
         try:
             raw_batch = next(data_iter)
         except StopIteration:
@@ -344,7 +363,9 @@ def main() -> None:
     parser.add_argument("--chunk-size", type=int, default=50)
     parser.add_argument("--n-action-steps", type=int, default=15)
     parser.add_argument("--lr", type=float, default=5e-5)
-    parser.add_argument("--bridge-lr", type=float, default=3e-4)
+    parser.add_argument("--bridge-lr", type=float, default=1e-3)
+    parser.add_argument("--init-gate", type=float, default=0.1, help="Initial Gate-2 scalar (0.1 enables strong BEV gradients).")
+    parser.add_argument("--freeze-vla-steps", type=int, default=1000, help="Freeze SmolVLA for first N steps so BEVActionBridge learns first.")
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--warmup-steps", type=int, default=200)
     parser.add_argument("--precision", type=str, default="bf16", choices=["bf16", "fp16", "fp32"])

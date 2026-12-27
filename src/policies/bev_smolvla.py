@@ -95,6 +95,7 @@ class BEVActionBridge(nn.Module):
         in_channels: int = BEV_FEATURE_CHANNELS,
         num_heads: int = 8,
         dropout: float = 0.0,
+        init_gate: float = 0.0,
     ) -> None:
         super().__init__()
         # Pick largest divisor of d_model <= num_heads so any SmolVLA hidden dim works cleanly
@@ -122,9 +123,9 @@ class BEVActionBridge(nn.Module):
             nn.Linear(d_model * 2, d_model),
         )
 
-        # Gate 2: strictly zero-initialized so step 0 == exact pretrained SmolVLA
-        self.attn_gate = nn.Parameter(torch.zeros(1))
-        self.ffn_gate = nn.Parameter(torch.zeros(1))
+        # Gate 2: configurable initial opening (0.0 = exact identity, 0.1 = active gradient warmup)
+        self.attn_gate = nn.Parameter(torch.full((1,), float(init_gate)))
+        self.ffn_gate = nn.Parameter(torch.full((1,), float(init_gate)))
 
         # Ephemeral per-forward BEV context (not saved in state_dict)
         self._active_bev_map: Optional[torch.Tensor] = None
@@ -209,8 +210,9 @@ def attach_bev_bridge(
     in_channels: int = BEV_FEATURE_CHANNELS,
     num_heads: int = 8,
     dropout: float = 0.0,
+    init_gate: float = 0.0,
 ) -> BEVActionBridge:
-    """Attach a zero-initialized ``BEVActionBridge`` onto ``policy.model.action_out_proj``.
+    """Attach a ``BEVActionBridge`` onto ``policy.model.action_out_proj``.
 
     Returns the attached ``BEVActionBridge`` module. Idempotent if already attached.
     """
@@ -229,6 +231,7 @@ def attach_bev_bridge(
         in_channels=in_channels,
         num_heads=num_heads,
         dropout=dropout,
+        init_gate=init_gate,
     )
     ref_param = next(existing.parameters(), None)
     if ref_param is not None:
@@ -319,6 +322,7 @@ class BEVSmolVLARunner(LeRobotPolicyRunner):
         device: Optional[str] = None,
         n_action_steps: Optional[int] = None,
         weather_mode: str = "clean",
+        disable_bev_context: bool = False,
     ) -> None:
         super().__init__(
             checkpoint_path=checkpoint_path,
@@ -329,6 +333,7 @@ class BEVSmolVLARunner(LeRobotPolicyRunner):
         )
         self.bridge = load_bev_bridge(self.policy, self.checkpoint_path, device=self.device)
         self.weather_mode = str(weather_mode)
+        self.disable_bev_context = bool(disable_bev_context)
 
         # Load frozen v2.2 QuarryBEVFusionNet (Gate 1)
         bev_ckpt = torch.load(bev_checkpoint, map_location=self.device, weights_only=True)
@@ -351,7 +356,8 @@ class BEVSmolVLARunner(LeRobotPolicyRunner):
         gates = self.bridge.gate_values()
         print(
             f"[BEVSmolVLARunner] Loaded Gate-2 bridge (attn_gate={gates['attn_gate']:+.3f}, "
-            f"ffn_gate={gates['ffn_gate']:+.3f}) + frozen BEV ({mode}, ego_only={self.ego_camera_only})"
+            f"ffn_gate={gates['ffn_gate']:+.3f}, bev_context={'OFF' if self.disable_bev_context else 'ON'}) "
+            f"+ frozen BEV ({mode}, ego_only={self.ego_camera_only})"
         )
 
     def reset(self, env: QuarryLoaderEnv, seed: int) -> None:
@@ -373,7 +379,10 @@ class BEVSmolVLARunner(LeRobotPolicyRunner):
 
     @torch.inference_mode()
     def predict(self, obs: Dict[str, Any]) -> Tuple[np.ndarray, float]:
-        if self._env is not None and self._suite is not None and self._needs_bev_refresh():
+        if self.disable_bev_context:
+            self.bridge.clear_context()
+            self.last_bev_latency_ms = 0.0
+        elif self._env is not None and self._suite is not None and self._needs_bev_refresh():
             t_b0 = time.perf_counter()
             packet = self._suite.capture(
                 self._env,

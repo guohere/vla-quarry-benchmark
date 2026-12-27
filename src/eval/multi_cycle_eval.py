@@ -529,6 +529,7 @@ class MultiCycleEpisodeResult:
     cycle2_bucket_travel_m: float
     mean_s2_latency_ms: float
     mean_s1_latency_ms: float
+    piles_swapped: bool = False
     mean_s2_reliability: Dict[str, float] = field(default_factory=dict)
     cycles: List[CycleTrace] = field(default_factory=list)
 
@@ -798,6 +799,7 @@ def run_multi_cycle_episode(
         cycle2_bucket_travel_m=round(cycle2_bucket_travel_m, 3),
         mean_s2_latency_ms=round(float(np.mean(s2_latencies)) if s2_latencies else 0.0, 2),
         mean_s1_latency_ms=round(float(np.mean(s1_latencies)) if s1_latencies else 0.0, 2),
+        piles_swapped=bool(getattr(env, "piles_swapped", False)),
         mean_s2_reliability=mean_s2_rel,
         cycles=cycles,
     )
@@ -846,6 +848,27 @@ def summarize_multi_cycle_results(
         else {}
     )
 
+    # Separate breakdown for normal vs. side-swapped episodes whenever --swap-piles is active
+    def _split_stats(sub: List[MultiCycleEpisodeResult]) -> Dict[str, Any]:
+        m = len(sub)
+        if m == 0:
+            return {"count": 0, "clear_4of4_pct": 0.0, "any_rock_pct": 0.0, "mean_rocks": 0.0, "contamination": 0}
+        return {
+            "count": m,
+            "clear_4of4_pct": round(100.0 * sum(1 for e in sub if e.cleared_all_4) / m, 1),
+            "any_rock_pct": round(100.0 * sum(1 for e in sub if e.final_target_rocks >= 1 and e.final_contamination == 0) / m, 1),
+            "mean_rocks": round(float(np.mean([e.final_target_rocks for e in sub])), 2),
+            "contamination": int(sum(1 for e in sub if e.final_contamination > 0)),
+        }
+
+    swapped_eps = [e for e in episodes if e.piles_swapped]
+    normal_eps = [e for e in episodes if not e.piles_swapped]
+    swapped_split = (
+        {"normal": _split_stats(normal_eps), "swapped": _split_stats(swapped_eps)}
+        if swapped_eps
+        else None
+    )
+
     return {
         "label": label,
         "weather_mode": episodes[0].weather_mode if episodes else "clean",
@@ -861,6 +884,7 @@ def summarize_multi_cycle_results(
         "mean_s2_latency_ms": round(float(np.mean([e.mean_s2_latency_ms for e in episodes])), 2),
         "mean_s1_latency_ms": round(float(np.mean([e.mean_s1_latency_ms for e in episodes])), 2),
         "mean_s2_reliability": mean_s2_rel,
+        "swapped_split": swapped_split,
         "failure_taxonomy": taxonomy,
         "reached_cycle2_count": len(reached_c2),
         "cycle2_breakdown": {
@@ -931,6 +955,28 @@ def format_stage1_markdown(summaries: List[Dict[str, Any]]) -> str:
             f"{c2['out_of_range_scatter']} | {c2['sparse_pile_stall']} | "
             f"{c2['s2_early_stop']} | {c2['contamination']} |"
         )
+
+    if any(s.get("swapped_split") for s in summaries):
+        lines.extend(
+            [
+                "",
+                "## 4. Normal vs. Side-Swapped Episode Split (Anti-Shortcut Verification)",
+                "",
+                "| System Configuration | Normal (n) | Normal 4/4 | Normal Rocks | Normal Contam | Swapped (n) | Swapped 4/4 | Swapped Rocks | Swapped Contam |",
+                "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            ]
+        )
+        for s in summaries:
+            sp = s.get("swapped_split")
+            if not sp:
+                continue
+            nm, sw = sp["normal"], sp["swapped"]
+            lines.append(
+                f"| **{s['label']}** | {nm['count']} | {nm['clear_4of4_pct']:.1f}% | "
+                f"{nm['mean_rocks']:.2f}/4 | {nm['contamination']} | "
+                f"{sw['count']} | {sw['clear_4of4_pct']:.1f}% | "
+                f"{sw['mean_rocks']:.2f}/4 | {sw['contamination']} |"
+            )
 
     return "\n".join(lines) + "\n"
 
@@ -1048,6 +1094,11 @@ def main() -> None:
         action="store_true",
         help="Load BEV-in-SmolVLA Gate-2 bridge (bev_bridge.pt) for end-to-end BEV-conditioned System-1.",
     )
+    parser.add_argument(
+        "--disable-bev-context",
+        action="store_true",
+        help="Causal ablation for --use-bev-vla: evaluate the exact same checkpoint with Gate-2 BEV context OFF.",
+    )
     args = parser.parse_args()
 
     out_dir = Path(args.output_dir)
@@ -1084,8 +1135,9 @@ def main() -> None:
                 name="BEV-SmolVLA (Gate1+Gate2)",
                 n_action_steps=args.n_action_steps,
                 weather_mode=weather_list[0],
+                disable_bev_context=args.disable_bev_context,
             )
-            policy_tag = "BEV-SmolVLA"
+            policy_tag = "BEV-SmolVLA [BEV-OFF]" if args.disable_bev_context else "BEV-SmolVLA [BEV-ON]"
         else:
             vla_runner = SmolVLARunner(
                 args.vla_checkpoint,

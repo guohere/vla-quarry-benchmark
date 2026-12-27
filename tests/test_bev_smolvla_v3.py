@@ -146,3 +146,47 @@ def test_bev_extract_features_and_v3_mmap_collector(tmp_path: Path) -> None:
     assert sample["action_is_pad"].shape == (50,)
     assert sample["bev_map"].shape == (BEV_FEATURE_CHANNELS, BEV_POOLED_HW, BEV_POOLED_HW)
     assert isinstance(sample["task"], str) and len(sample["task"]) > 5
+
+
+def test_init_gate_active_bev_ablation_and_swapped_split_report() -> None:
+    """Verify init_gate=0.1 produces active BEV ON vs OFF delta and swapped_split markdown."""
+    from src.eval.evaluate_vla import ExpertPolicyRunner
+    from src.eval.multi_cycle_eval import (
+        OracleSystem2Supervisor,
+        evaluate_configuration,
+        format_stage1_markdown,
+    )
+
+    torch.manual_seed(7)
+    policy = _MockSmolVLA(d_model=128, action_dim=5)
+    suffix = torch.randn(2, 10, 128)
+    bev_map = torch.randn(2, BEV_FEATURE_CHANNELS, BEV_POOLED_HW, BEV_POOLED_HW)
+
+    bridge = attach_bev_bridge(policy, in_channels=BEV_FEATURE_CHANNELS, num_heads=8, init_gate=0.1)
+    assert abs(bridge.gate_values()["attn_gate"] - float(np.tanh(0.1))) < 1e-4
+
+    bridge.clear_context()
+    with torch.no_grad():
+        out_off = policy(suffix).clone()
+    bridge.set_context(bev_map)
+    with torch.no_grad():
+        out_on = policy(suffix).clone()
+    assert float((out_on - out_off).abs().max()) > 1e-4
+
+    # Verify automatic Normal vs. Side-Swapped split table in multi_cycle_eval
+    summary = evaluate_configuration(
+        label="Expert Swapped Split Check",
+        runner=ExpertPolicyRunner(),
+        supervisor=OracleSystem2Supervisor(),
+        num_episodes=4,
+        seed=5000,
+        max_cycles=1,
+        max_steps_per_cycle=10,
+        render_cameras=False,
+        swap_piles=True,
+    )
+    sp = summary["swapped_split"]
+    assert sp is not None
+    assert sp["normal"]["count"] + sp["swapped"]["count"] == 4
+    md = format_stage1_markdown([summary])
+    assert "Normal vs. Side-Swapped Episode Split" in md
