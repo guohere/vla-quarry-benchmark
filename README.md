@@ -2,7 +2,7 @@
 
 A simulated quarry loader that clears rock piles from a written instruction. A fine-tuned vision-language-action (VLA) model moves the machine, a 3D perception model decides where to dig, and a small reinforcement learning (RL) policy corrects the motion.
 
-**[Project page with videos](https://guohere.github.io/vla-quarry-benchmark/)** · [Models and data](https://huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla) · [Full results report](docs/stage1_multicycle_diagnostic.md)
+**[Project page with videos](https://guohere.github.io/vla-quarry-benchmark/)** · [Models and data](https://huggingface.co/xusheng-guo/vla-quarry-smolvla) · [Full results report](docs/stage1_multicycle_diagnostic.md)
 
 ![The same simulated scene at four stages of the project](assets/progression.gif)
 

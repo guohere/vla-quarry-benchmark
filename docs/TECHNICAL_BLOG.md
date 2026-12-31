@@ -189,7 +189,7 @@ Evaluated on held-out test episodes with **50% random pile side-swapping**, iden
 ## 6. References & Source Links
 
 * **Project Codebase:** Xusheng Guo, *VLA Quarry Benchmark*, GitHub: [github.com/guohere/vla-quarry-benchmark](https://github.com/guohere/vla-quarry-benchmark)
-* **Pretrained Checkpoints, 160-Episode Dataset & HD Rollouts:** Hugging Face Hub: [huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla](https://huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla)
+* **Pretrained Checkpoints, 160-Episode Dataset & HD Rollouts:** Hugging Face Hub: [huggingface.co/xusheng-guo/vla-quarry-smolvla](https://huggingface.co/xusheng-guo/vla-quarry-smolvla)
 * **[1] SmolVLA:** Shukor et al., *SmolVLA: A Vision-Language-Action Model for Affordable and Efficient Robotics* (2025) — [arXiv:2506.01844](https://arxiv.org/abs/2506.01844) | [LeRobot GitHub](https://github.com/huggingface/lerobot) | [`lerobot/smolvla_base`](https://huggingface.co/lerobot/smolvla_base)
 * **[2] ACT:** Zhao et al., *Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware* (2023) — [arXiv:2304.13705](https://arxiv.org/abs/2304.13705)
 * **[3] Diffusion Policy:** Chi et al., *Diffusion Policy: Visuomotor Policy Learning via Action Diffusion* (2023) — [arXiv:2303.04137](https://arxiv.org/abs/2303.04137)

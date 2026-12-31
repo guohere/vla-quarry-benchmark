@@ -20,7 +20,7 @@ The full record behind the [README](../README.md): every version, table and abla
 
 ## v1.0: Fine-Tuned SmolVLA, Single Scoop
 
-Evaluated on **NVIDIA L4 (24 GB)** in headless MuJoCo (`MUJOCO_GL=egl`) with 10-step settled early termination (`n_action_steps=50`, `batch_size=32`, `bf16`) on 160 balanced demonstrations from the hand-coded controller (`31,040` dual-camera frames). Checkpoints, datasets, and full HD rollouts hosted on Hugging Face: [`deepfakehiddenlayer/vla-quarry-smolvla`](https://huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla).
+Evaluated on **NVIDIA L4 (24 GB)** in headless MuJoCo (`MUJOCO_GL=egl`) with 10-step settled early termination (`n_action_steps=50`, `batch_size=32`, `bf16`) on 160 balanced demonstrations from the hand-coded controller (`31,040` dual-camera frames). Checkpoints, datasets, and full HD rollouts hosted on Hugging Face: [`xusheng-guo/vla-quarry-smolvla`](https://huggingface.co/xusheng-guo/vla-quarry-smolvla).
 
 ### 1. Overall Performance, Counterfactual Grounding & Scaling Curve
 

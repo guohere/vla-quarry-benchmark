@@ -62,7 +62,7 @@ def check_write_access(repo_id: str, hub_path: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo-id", default="deepfakehiddenlayer/vla-quarry-smolvla")
+    parser.add_argument("--repo-id", default="xusheng-guo/vla-quarry-smolvla")
     parser.add_argument("--output-dir", type=Path, default=Path("outputs/step2_ckpts"))
     parser.add_argument("--run-dir", type=Path, default=None, help="Training output folder to prepare.")
     parser.add_argument("--hf-path", default="stage2_multicycle/residual_rl")

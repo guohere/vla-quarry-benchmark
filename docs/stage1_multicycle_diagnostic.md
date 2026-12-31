@@ -2,7 +2,7 @@
 
 > Evaluated on **Google Colab Pro (NVIDIA L4 24 GB)** via [`notebooks/run_v2_3d_fusion_colab.ipynb`](../notebooks/run_v2_3d_fusion_colab.ipynb) using [`src/eval/multi_cycle_eval.py`](../src/eval/multi_cycle_eval.py) (`num_episodes=20`, `max_cycles=4`, `weather_mode=clean`, `min_pad_voxels=3`, **identical 20 unseen seeds `seed=5000`** across every configuration).
 >
-> All checkpoints & evaluation JSON/MD artifacts are independently verified and hosted on Hugging Face Hub ([`deepfakehiddenlayer/vla-quarry-smolvla`](https://huggingface.co/deepfakehiddenlayer/vla-quarry-smolvla)):
+> All checkpoints & evaluation JSON/MD artifacts are independently verified and hosted on Hugging Face Hub ([`xusheng-guo/vla-quarry-smolvla`](https://huggingface.co/xusheng-guo/vla-quarry-smolvla)):
 > - **Stage 1 System-1 Policy:** `smolvla_augmented/latest` (10k-step v1 SmolVLA, zero multi-cycle retraining)
 > - **Stage 2 System-1 Policy:** `smolvla_stage2_multicycle/latest` (+5k continuation fine-tune on 240 episodes: 120 Cycle-1 replay + 120 realistic post-Cycle-1/2 scattered cleanup episodes, `35,313` frames, `mean_scatter = 38.3 cm`, `float32` master weights + `bf16` AMP, `lr = 5e-5`, `loss: 0.0540 -> 0.0035`, `11.38 GB` peak VRAM)
 > - **System-2 BEV Supervisor (Sections 1-4):** `v2_perception/checkpoints/gated_fusion/best.pt` (20-epoch ego-camera + LiDAR + 4D Radar `gated_fusion`)

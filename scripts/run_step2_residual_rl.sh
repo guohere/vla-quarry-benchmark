@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export MUJOCO_GL="${MUJOCO_GL:-egl}" OMP_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
-HF_REPO_ID="${HF_REPO_ID:-deepfakehiddenlayer/vla-quarry-smolvla}"
+HF_REPO_ID="${HF_REPO_ID:-xusheng-guo/vla-quarry-smolvla}"
 TRAIN_MIN="${TRAIN_MIN:-150}"
 # Outside the repo, so deleting or re-cloning it never removes progress.
 if [ -d /content ]; then OUT="${OUT:-/content/residual_rl}"; else OUT="${OUT:-outputs/residual_rl}"; fi
