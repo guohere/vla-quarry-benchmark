@@ -28,7 +28,7 @@ from abc import ABC, abstractmethod
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -64,12 +64,19 @@ class SupervisorDecision:
     latency_ms: float = 0.0
     mean_reliability: Optional[Dict[str, float]] = None
     reason: str = ""
+    refused: bool = False
+    refusal_reason: str = ""
+    cam_visibility: float = 1.0
+    used_temporal_memory: bool = False
 
 
 class BaseSystem2Supervisor(ABC):
     """High-level System-2 supervisor deciding whether to execute another scoop-dump cycle."""
 
     name: str = "base_s2"
+
+    def begin_episode(self) -> None:
+        """Optional hook called once at the start of every episode (e.g. to reset memory)."""
 
     @abstractmethod
     def check_pad(
@@ -531,6 +538,9 @@ class MultiCycleEpisodeResult:
     mean_s1_latency_ms: float
     mean_s2_reliability: Dict[str, float] = field(default_factory=dict)
     cycles: List[CycleTrace] = field(default_factory=list)
+    s2_refused: bool = False
+    refusal_reason: str = ""
+    used_temporal_memory_cycles: int = 0
 
 
 class CycleResidualHook:
@@ -567,20 +577,24 @@ def run_multi_cycle_episode(
     use_s2_residual: bool = False,
     residual_hook: Optional[CycleResidualHook] = None,
     swap_piles: bool = False,
+    env_reset_options: Optional[Dict[str, Any]] = None,
+    cycle_weather_fn: Optional[Callable[[int], str]] = None,
 ) -> MultiCycleEpisodeResult:
     """Execute one complete multi-cycle episode under Hierarchical System-2 / System-1 control.
 
     ``residual_hook`` (Step 2 residual RL) sees and may modify every System-1 command after the
     System-2 dig residual. RL training, validation and this benchmark all run this one function.
     """
-    obs, _ = env.reset(
-        seed=seed,
-        options={
-            "task": task_id,
-            "perturb_mode": weather_mode,
-            "swap_piles": "random" if swap_piles else False,
-        },
-    )
+    initial_weather = cycle_weather_fn(1) if cycle_weather_fn is not None else weather_mode
+    reset_opts: Dict[str, Any] = {
+        "task": task_id,
+        "perturb_mode": initial_weather,
+        "swap_piles": "random" if swap_piles else False,
+    }
+    if env_reset_options:
+        reset_opts.update(env_reset_options)
+    obs, _ = env.reset(seed=seed, options=reset_opts)
+    supervisor.begin_episode()
     target_mat = env.current_task.target_material
     s2_rng = np.random.default_rng(seed + 4242)
 
@@ -589,20 +603,33 @@ def run_multi_cycle_episode(
     s2_latencies: List[float] = []
     s2_reliabilities: List[Dict[str, float]] = []
     s2_early_stopped = False
+    s2_refused = False
+    refusal_reason = ""
+    used_temporal_memory_cycles = 0
     s2_false_loop_count = 0
     s2_total_checks = 0
     s2_correct_checks = 0
     total_env_steps = 0
     if residual_hook is not None:
-        residual_hook.begin_episode(env, weather_mode, max_steps_per_cycle)
+        residual_hook.begin_episode(env, initial_weather, max_steps_per_cycle)
 
     for cycle_idx in range(1, max_cycles + 1):
+        active_weather = cycle_weather_fn(cycle_idx) if cycle_weather_fn is not None else weather_mode
+        env.perturb_mode = active_weather
+
         # Step 1: System-2 inspects unoccluded quarry pad from HOME_QPOS
-        decision = supervisor.check_pad(env, weather_mode=weather_mode, rng=s2_rng)
+        decision = supervisor.check_pad(env, weather_mode=active_weather, rng=s2_rng)
         s2_latencies.append(decision.latency_ms)
         if decision.mean_reliability:
             s2_reliabilities.append(decision.mean_reliability)
+        if decision.used_temporal_memory:
+            used_temporal_memory_cycles += 1
         s2_total_checks += 1
+
+        if decision.refused:
+            s2_refused = True
+            refusal_reason = decision.refusal_reason or "refused"
+            break
 
         true_has_remaining = decision.true_remaining_count > 0
         if decision.rocks_remaining == true_has_remaining:
@@ -738,6 +765,11 @@ def run_multi_cycle_episode(
             failure_detail = (
                 f"Contamination={final_contam} (target_in_target={final_rocks}/4)."
             )
+        elif s2_refused:
+            failure_category = "safe_refusal"
+            failure_detail = (
+                f"System-2 safely refused after cycle {len(cycles)} ({refusal_reason})."
+            )
         elif s2_early_stopped:
             failure_category = "s2_early_stop"
             failure_detail = (
@@ -800,6 +832,9 @@ def run_multi_cycle_episode(
         mean_s1_latency_ms=round(float(np.mean(s1_latencies)) if s1_latencies else 0.0, 2),
         mean_s2_reliability=mean_s2_rel,
         cycles=cycles,
+        s2_refused=s2_refused,
+        refusal_reason=refusal_reason,
+        used_temporal_memory_cycles=used_temporal_memory_cycles,
     )
 
 

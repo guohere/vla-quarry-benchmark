@@ -115,6 +115,7 @@ def train_single_mode(
     seed: int = 42,
     max_steps_per_epoch: Optional[int] = None,
     ego_camera_only: bool = True,
+    init_from: Optional[Path] = None,
 ) -> Tuple[Path, Dict[str, Any]]:
     """Train one modality configuration and save the best checkpoint + history."""
     torch.manual_seed(seed)
@@ -150,6 +151,10 @@ def train_single_mode(
     model = QuarryBEVFusionNet(
         mode=mode, ego_camera_only=ego_camera_only, modality_dropout=drop_p
     ).to(device)
+    if init_from is not None and Path(init_from).exists():
+        init_ckpt = torch.load(init_from, map_location=device, weights_only=True)
+        model.load_state_dict(init_ckpt["model_state_dict"])
+        print(f"[train_perception:{mode}] Warm-started weights from {init_from}")
     criterion = MultitaskBEVLoss().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
@@ -408,6 +413,12 @@ def main() -> None:
         action="store_true",
         help="Include external overhead camera alongside ego cabin_cam (default: ego cabin_cam only).",
     )
+    parser.add_argument(
+        "--init-from",
+        type=Path,
+        default=None,
+        help="Optional BEV checkpoint (.pt) to warm-start fine-tuning (e.g. DAgger flywheel).",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Fast 1-epoch, 2-step smoke check.")
     args = parser.parse_args()
 
@@ -433,6 +444,7 @@ def main() -> None:
             seed=args.seed,
             max_steps_per_epoch=max_steps,
             ego_camera_only=ego_only,
+            init_from=args.init_from,
         )
         # Reload best checkpoint and run full 4-weather test evaluation
         model = QuarryBEVFusionNet(mode=mode, ego_camera_only=ego_only).to(device)
