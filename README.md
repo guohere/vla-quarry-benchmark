@@ -18,15 +18,7 @@ The loader gets an instruction such as "move the red ore into the right hopper".
 
 ## Method
 
-```mermaid
-flowchart LR
-    IN["Instruction, 2 cameras,<br/>joint state"] --> VLA["SmolVLA policy<br/>how to move"]
-    SENS["2 cameras,<br/>LiDAR, radar"] --> BEV["3D perception model<br/>where to dig"]
-    VLA --> RL["RL correction<br/>small, bounded changes"]
-    BEV --> RL
-    RL --> SIM["5-joint loader<br/>10 Hz"]
-    SIM -->|"repeat until no target rocks are seen (max 4 scoops)"| SENS
-```
+![System architecture: SmolVLA policy, 3D perception model, RL correction, and 5-joint MuJoCo loader](assets/architecture.svg)
 
 | Part | What it does | Code |
 | :--- | :--- | :--- |
