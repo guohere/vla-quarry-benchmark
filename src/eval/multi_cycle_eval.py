@@ -513,6 +513,8 @@ class CycleTrace:
     scatter_at_start: Dict[str, Any]
     end_reason: str
     return_steps: int = 0
+    bev_loc_err_cm: Optional[float] = None
+    weather_at_cycle: str = ""
 
 
 @dataclass
@@ -757,8 +759,14 @@ def run_multi_cycle_episode(
         # Switch environment camera mode to active_s1_weather before System-1 observes & acts
         env.perturb_mode = active_s1_weather
 
-        # Record rock scatter geometry at start of this cycle (key for Cycle-2 taxonomy)
+        # Record rock scatter geometry & exact S2 localization error at start of this cycle
         scatter_start = _compute_scatter_metrics(env, target_mat)
+        cycle_loc_err_cm: Optional[float] = None
+        if decision.target_xy is not None and scatter_start["n_remaining"] > 0:
+            gt_c_start = env.get_active_pile_center(target_mat)[:2]
+            cycle_loc_err_cm = round(
+                float(np.linalg.norm(np.array(decision.target_xy) - gt_c_start)) * 100.0, 2
+            )
 
         if residual_hook is not None:
             residual_hook.begin_cycle(env, decision, cycle_idx)
@@ -842,6 +850,8 @@ def run_multi_cycle_episode(
                 scatter_at_start=scatter_start,
                 end_reason=end_reason,
                 return_steps=int(ret_info["return_steps"]),
+                bev_loc_err_cm=cycle_loc_err_cm,
+                weather_at_cycle=active_s2_weather,
             )
         )
 

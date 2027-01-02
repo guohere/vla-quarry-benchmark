@@ -249,6 +249,36 @@ def summarize_odd_tier(
             "false_reach_refusals": sum(1 for a in first_events if a.get("was_false_reach_refusal")),
         }
 
+    # All-cycle localization error across EVERY executed cycle (not only failed episodes!)
+    all_cyc_errs: List[float] = []
+    clean_cyc_errs: List[float] = []
+    dust_cyc_errs: List[float] = []
+    for ep in episodes:
+        for ct in ep.cycles:
+            if ct.bev_loc_err_cm is not None:
+                all_cyc_errs.append(float(ct.bev_loc_err_cm))
+                if ct.s2_decision.get("used_temporal_memory"):
+                    dust_cyc_errs.append(float(ct.bev_loc_err_cm))
+                else:
+                    clean_cyc_errs.append(float(ct.bev_loc_err_cm))
+
+    def _err_stats(vals: List[float]) -> Dict[str, Any]:
+        if not vals:
+            return {"n": 0, "mean_cm": None, "median_cm": None, "p90_cm": None}
+        arr = np.asarray(vals, dtype=np.float64)
+        return {
+            "n": int(arr.size),
+            "mean_cm": round(float(arr.mean()), 2),
+            "median_cm": round(float(np.median(arr)), 2),
+            "p90_cm": round(float(np.percentile(arr, 90)), 2),
+        }
+
+    all_cycles_loc_err = {
+        "all": _err_stats(all_cyc_errs),
+        "clean_cycles": _err_stats(clean_cyc_errs),
+        "dust_memory_cycles": _err_stats(dust_cyc_errs),
+    }
+
     # Sub-regime split for Tier 4 (Tier 4a Permanent Blinding Dust vs Tier 4b Out-of-Reach)
     tier4_split: Dict[str, Any] = {}
     if tier.key == "tier4_extreme" and sub_regimes is not None and len(sub_regimes) == len(episodes):
@@ -286,6 +316,7 @@ def summarize_odd_tier(
         "safe_refusal_rate_pct": round(100.0 * n_safe_refusal / n, 1),
         "temporal_memory_episodes": int(n_mem_eps),
         "taxonomy": taxonomy,
+        "all_cycles_loc_err": all_cycles_loc_err,
         "failure_rock_audit": audit_by_cat,
         "shadow_refusal_audit": shadow_audit,
         "tier4_split": tier4_split,
@@ -481,6 +512,27 @@ def format_odd_markdown(summaries: Sequence[Dict[str, Any]]) -> str:
                 "| System | Tier | Failure Category | Count | Truly Reachable | Truly Unreachable | False Reach Refusal | Mean BEV Loc Err | Mean BEV Soft Mass |",
                 "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
             ] + audit_rows + [""]
+
+        loc_rows: List[str] = []
+        for s in solvable:
+            lc = s.get("all_cycles_loc_err", {})
+            a = lc.get("all", {})
+            c = lc.get("clean_cycles", {})
+            d = lc.get("dust_memory_cycles", {})
+            if a.get("n", 0) > 0:
+                f_a = f"{a['mean_cm']:.1f} / {a['median_cm']:.1f} / {a['p90_cm']:.1f} cm (n={a['n']})"
+                f_c = f"{c['mean_cm']:.1f} cm (n={c['n']})" if c.get("n", 0) > 0 else "—"
+                f_d = f"{d['mean_cm']:.1f} / {d['median_cm']:.1f} cm (n={d['n']})" if d.get("n", 0) > 0 else "—"
+                loc_rows.append(
+                    f"| **{s['system']}** | {s['tier_key']} | {f_a} | {f_c} | {f_d} |"
+                )
+        if loc_rows:
+            lines += [
+                "## All-Cycle Localization Error (Successes + Failures)",
+                "",
+                "| System | Tier | All Cycles (mean / med / p90) | Clean Cycles (mean) | Dust-Memory Cycles (mean / med) |",
+                "| :--- | :--- | :---: | :---: | :---: |",
+            ] + loc_rows + [""]
 
         shadow_rows: List[str] = []
         for s in solvable:

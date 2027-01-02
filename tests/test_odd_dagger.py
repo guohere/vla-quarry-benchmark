@@ -412,12 +412,42 @@ def test_multiscan_dust_temporal_averaging_recovers_single_scan_dropout(
         assert d1.rocks_remaining is True
         assert call_counter["n"] == 1
 
-        # Cycle 2 dense_dust: first dust scan drops out completely, scans 2..5 recover the rock!
+        # Cycle 2 dense_dust: 2 of 5 dust scans drop out completely -> 3/5 scans STILL recover the rock!
         d2 = sup.check_pad(env, weather_mode="dense_dust")
         assert call_counter["n"] == 6  # 1 clean + 5 dust scans
         assert d2.used_temporal_memory is True
         assert d2.rocks_remaining is True
         assert d2.target_xy is not None
         assert np.linalg.norm(np.array(d2.target_xy) - gt_grey) < 0.15
+
+        # Cycle 3 dense_dust: transient ghost appears in ONLY 2 of 5 scans -> rejected by >= 3/5 vote rule!
+        ghost_calls = {"n": 0}
+
+        def _transient_ghost_perceive(weather_mode="clean", severity=1.0, rng=None, include_gt=False):
+            ghost_calls["n"] += 1
+            oh = env.render_camera("overhead_cam", apply_perturbation=True, perturb_mode=weather_mode)
+            cb = env.render_camera("cabin_cam", apply_perturbation=True, perturb_mode=weather_mode)
+            occ = np.zeros((grid.nz, grid.ny, grid.nx), dtype=np.int64)
+            probs = np.zeros((2, grid.nz, grid.ny, grid.nx), dtype=np.float32)
+            # Only scans 1 & 2 have a ghost return (2/5 < 3/5 threshold)
+            if ghost_calls["n"] <= 2:
+                iz, iy, ix, _ = grid.world_to_grid(np.array([[gt_grey[0], gt_grey[1], 0.05]]))
+                occ[iz[0], iy[0], ix[0]] = CLASS_RED_ORE
+                probs[1, iz[0], iy[0], ix[0]] = 0.85
+            pred = {
+                "occupancy_3d": occ,
+                "occ_probs_rock": probs,
+                "bev_semantic": np.max(occ, axis=0),
+                "scores": np.array([0.1, 0.8, 0.0, 0.0, 0.0], dtype=np.float32),
+                "centers": np.zeros((5, 3), dtype=np.float32),
+                "mean_reliability": {"camera": 0.4, "lidar": 0.3, "radar": 0.3},
+            }
+            return {}, pred, {"cameras": {"overhead": {"rgb": oh}, "cabin": {"rgb": cb}}}, 1.2
+
+        monkeypatch.setattr(sup.wrapper, "perceive_and_build_vla_obs", _transient_ghost_perceive)
+        d3 = sup.check_pad(env, weather_mode="dense_dust")
+        assert ghost_calls["n"] == 5
+        assert d3.used_temporal_memory is True
+        assert d3.rocks_remaining is False
     finally:
         env.close()

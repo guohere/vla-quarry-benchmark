@@ -25,7 +25,7 @@ capabilities designed for harsh quarry operations:
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -153,8 +153,8 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
         enable_refusal: bool = True,
         shadow_refusal: bool = False,
         dust_temporal_scans: int = 5,
-        dust_prob_threshold: float = 0.25,
-        dust_min_prob_mass: float = 0.85,
+        dust_min_scan_votes: int = 3,
+        dust_vote_prob_threshold: float = 0.35,
         dust_centroid_power: float = 3.0,
         c_std_threshold: float = 0.0275,
         l_edge_threshold: float = 0.0215,
@@ -178,8 +178,8 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
         self.enable_refusal = bool(enable_refusal)
         self.shadow_refusal = bool(shadow_refusal)
         self.dust_temporal_scans = max(1, int(dust_temporal_scans))
-        self.dust_prob_threshold = float(dust_prob_threshold)
-        self.dust_min_prob_mass = float(dust_min_prob_mass)
+        self.dust_min_scan_votes = min(self.dust_temporal_scans, max(1, int(dust_min_scan_votes)))
+        self.dust_vote_prob_threshold = float(dust_vote_prob_threshold)
         self.dust_centroid_power = float(dust_centroid_power)
         self.c_std_threshold = float(c_std_threshold)
         self.l_edge_threshold = float(l_edge_threshold)
@@ -347,18 +347,15 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
             zone_mask = self._build_memory_zone_mask(target_mat) if self.enable_temporal_memory else None
             if zone_mask is not None:
                 used_memory = True
-                # Multi-scan temporal probability averaging (K scans at HOME_QPOS) cancels single-scan
-                # LiDAR dust dropout & radar multipath while preserving static 7 cm boulders.
+                # Run BEV independently on K stationary scans at HOME_QPOS and combine outputs
+                # with a >= dust_min_scan_votes (default 3/5) persistence vote rule.
                 n_scans = self.dust_temporal_scans
                 total_lat = float(lat_ms)
-                any_rock_acc = (
-                    (occ_3d == CLASS_GREY_ROCK) | (occ_3d == CLASS_RED_ORE)
-                ).astype(np.float32)
-                p_any_acc: Optional[np.ndarray] = (
-                    np.clip(occ_probs_rock[0] + occ_probs_rock[1], 0.0, 1.0)
-                    if occ_probs_rock is not None
-                    else None
-                )
+                occ_scans = [occ_3d]
+                p_scans: List[np.ndarray] = []
+                if occ_probs_rock is not None:
+                    p_scans.append(np.clip(occ_probs_rock[0] + occ_probs_rock[1], 0.0, 1.0))
+
                 for _ in range(1, n_scans):
                     _, pred_k, _, lat_k = self.wrapper.perceive_and_build_vla_obs(
                         weather_mode=weather_mode,
@@ -367,40 +364,58 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
                         include_gt=False,
                     )
                     total_lat += float(lat_k)
-                    occ_k = pred_k["occupancy_3d"]
-                    any_rock_acc += (
-                        (occ_k == CLASS_GREY_ROCK) | (occ_k == CLASS_RED_ORE)
-                    ).astype(np.float32)
+                    occ_scans.append(pred_k["occupancy_3d"])
                     probs_k = pred_k.get("occ_probs_rock")
-                    if p_any_acc is not None and probs_k is not None:
-                        p_any_acc += np.clip(probs_k[0] + probs_k[1], 0.0, 1.0)
+                    if probs_k is not None:
+                        p_scans.append(np.clip(probs_k[0] + probs_k[1], 0.0, 1.0))
 
                 lat_ms = total_lat
-                any_rock_mask = (any_rock_acc / float(n_scans)) >= 0.40
-                pad_voxels = int(np.sum(any_rock_mask & zone_mask[None, :, :]))
-                pad_bev_cells = int(np.sum(np.any(any_rock_mask, axis=0) & zone_mask))
-                pad_prob_mass = 0.0
-                cell_wts: Optional[np.ndarray] = None
-                if p_any_acc is not None:
-                    p_any = p_any_acc / float(n_scans)
-                    p_thr = self.dust_prob_threshold if n_scans > 1 else 0.15
-                    p_pwr = self.dust_centroid_power if n_scans > 1 else 2.0
-                    p_masked = np.where((p_any >= p_thr) & zone_mask[None, :, :], p_any, 0.0)
+                if n_scans > 1 and len(p_scans) == n_scans:
+                    # Require a cell to reach >= dust_vote_prob_threshold in at least 3 of 5 scans
+                    votes = np.sum(
+                        [np.max(p, axis=0) >= self.dust_vote_prob_threshold for p in p_scans],
+                        axis=0,
+                    )
+                    valid_cells = zone_mask & (votes >= self.dust_min_scan_votes)
+                    p_avg = np.mean(p_scans, axis=0)
+                    p_masked = np.where(
+                        valid_cells[None, :, :] & (p_avg >= self.dust_vote_prob_threshold * 0.75),
+                        p_avg,
+                        0.0,
+                    )
                     pad_prob_mass = float(np.sum(p_masked))
-                    cell_wts = np.sum(np.power(p_masked, p_pwr), axis=0)
+                    pad_bev_cells = int(np.sum(valid_cells))
+                    pad_voxels = int(np.sum(p_masked > 0.0))
+                    cell_wts = np.sum(np.power(p_masked, self.dust_centroid_power), axis=0)
+                    rocks_remaining = bool(pad_bev_cells >= 1 and pad_prob_mass > 0.0)
+                else:
+                    # Single-scan K=1 fallback
+                    any_rock_mask = (occ_3d == CLASS_GREY_ROCK) | (occ_3d == CLASS_RED_ORE)
+                    pad_voxels = int(np.sum(any_rock_mask & zone_mask[None, :, :]))
+                    pad_bev_cells = int(
+                        np.sum(((bev_sem == CLASS_GREY_ROCK) | (bev_sem == CLASS_RED_ORE)) & zone_mask)
+                    )
+                    pad_prob_mass = 0.0
+                    cell_wts = None
+                    if p_scans:
+                        p_masked = np.where((p_scans[0] >= 0.15) & zone_mask[None, :, :], p_scans[0], 0.0)
+                        pad_prob_mass = float(np.sum(p_masked))
+                        cell_wts = np.sum(p_masked * p_masked, axis=0)
+                    rocks_remaining = bool(
+                        pad_voxels >= self.min_pad_voxels
+                        or (self.use_soft_centroid and pad_prob_mass >= self.min_pad_prob_mass)
+                    )
 
-                mass_thr = self.dust_min_prob_mass if n_scans > 1 else self.min_pad_prob_mass
-                has_voxels = pad_voxels >= self.min_pad_voxels
-                has_soft = self.use_soft_centroid and (pad_prob_mass >= mass_thr)
-                rocks_remaining = bool(has_voxels or has_soft)
                 pad_hm_score = 0.0
-
                 target_xy = None
                 if rocks_remaining:
                     wts = (
                         cell_wts
                         if (self.use_soft_centroid and cell_wts is not None and float(cell_wts.max()) > 1e-4)
-                        else np.sum(any_rock_mask & zone_mask[None, :, :], axis=0).astype(np.float64)
+                        else np.sum(
+                            ((occ_3d == CLASS_GREY_ROCK) | (occ_3d == CLASS_RED_ORE)) & zone_mask[None, :, :],
+                            axis=0,
+                        ).astype(np.float64)
                     )
                     target_xy = _extract_densest_cluster_xy(
                         wts,
