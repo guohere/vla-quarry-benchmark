@@ -553,6 +553,12 @@ def main() -> None:
         action="store_true",
         help="Log refusal gate triggers without stopping the episode (measures false refusal rate).",
     )
+    parser.add_argument(
+        "--dust-scans",
+        type=int,
+        default=5,
+        help="Number of stationary BEV scans averaged at HOME_QPOS during blinding dust (1=single scan, 5=multi-scan).",
+    )
     parser.add_argument("--label-prefix", type=str, default="")
     parser.add_argument("--output-dir", type=Path, default=Path("outputs/odd_benchmark"))
     args = parser.parse_args()
@@ -594,6 +600,7 @@ def main() -> None:
                 enable_temporal_memory=True,
                 enable_refusal=True,
                 shadow_refusal=args.shadow_refusal,
+                dust_temporal_scans=args.dust_scans,
             )
             sums, tr = run_tier3_causal_ablation(
                 env=env,

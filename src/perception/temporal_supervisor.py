@@ -152,6 +152,10 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
         enable_temporal_memory: bool = True,
         enable_refusal: bool = True,
         shadow_refusal: bool = False,
+        dust_temporal_scans: int = 5,
+        dust_prob_threshold: float = 0.25,
+        dust_min_prob_mass: float = 0.85,
+        dust_centroid_power: float = 3.0,
         c_std_threshold: float = 0.0275,
         l_edge_threshold: float = 0.0215,
         zone_margin_m: float = 0.08,
@@ -173,6 +177,10 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
         self.enable_temporal_memory = bool(enable_temporal_memory)
         self.enable_refusal = bool(enable_refusal)
         self.shadow_refusal = bool(shadow_refusal)
+        self.dust_temporal_scans = max(1, int(dust_temporal_scans))
+        self.dust_prob_threshold = float(dust_prob_threshold)
+        self.dust_min_prob_mass = float(dust_min_prob_mass)
+        self.dust_centroid_power = float(dust_centroid_power)
         self.c_std_threshold = float(c_std_threshold)
         self.l_edge_threshold = float(l_edge_threshold)
         self.zone_margin_m = float(zone_margin_m)
@@ -339,22 +347,51 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
             zone_mask = self._build_memory_zone_mask(target_mat) if self.enable_temporal_memory else None
             if zone_mask is not None:
                 used_memory = True
-                # Class-agnostic rock geometry (LiDAR + 4D Radar see rock presence through dust!)
-                any_rock_mask = (occ_3d == CLASS_GREY_ROCK) | (occ_3d == CLASS_RED_ORE)
-                pad_voxels = int(np.sum(any_rock_mask & zone_mask[None, :, :]))
-                pad_bev_cells = int(
-                    np.sum(((bev_sem == CLASS_GREY_ROCK) | (bev_sem == CLASS_RED_ORE)) & zone_mask)
+                # Multi-scan temporal probability averaging (K scans at HOME_QPOS) cancels single-scan
+                # LiDAR dust dropout & radar multipath while preserving static 7 cm boulders.
+                n_scans = self.dust_temporal_scans
+                total_lat = float(lat_ms)
+                any_rock_acc = (
+                    (occ_3d == CLASS_GREY_ROCK) | (occ_3d == CLASS_RED_ORE)
+                ).astype(np.float32)
+                p_any_acc: Optional[np.ndarray] = (
+                    np.clip(occ_probs_rock[0] + occ_probs_rock[1], 0.0, 1.0)
+                    if occ_probs_rock is not None
+                    else None
                 )
+                for _ in range(1, n_scans):
+                    _, pred_k, _, lat_k = self.wrapper.perceive_and_build_vla_obs(
+                        weather_mode=weather_mode,
+                        severity=1.0,
+                        rng=rng,
+                        include_gt=False,
+                    )
+                    total_lat += float(lat_k)
+                    occ_k = pred_k["occupancy_3d"]
+                    any_rock_acc += (
+                        (occ_k == CLASS_GREY_ROCK) | (occ_k == CLASS_RED_ORE)
+                    ).astype(np.float32)
+                    probs_k = pred_k.get("occ_probs_rock")
+                    if p_any_acc is not None and probs_k is not None:
+                        p_any_acc += np.clip(probs_k[0] + probs_k[1], 0.0, 1.0)
+
+                lat_ms = total_lat
+                any_rock_mask = (any_rock_acc / float(n_scans)) >= 0.40
+                pad_voxels = int(np.sum(any_rock_mask & zone_mask[None, :, :]))
+                pad_bev_cells = int(np.sum(np.any(any_rock_mask, axis=0) & zone_mask))
                 pad_prob_mass = 0.0
                 cell_wts: Optional[np.ndarray] = None
-                if occ_probs_rock is not None:
-                    p_any = np.clip(occ_probs_rock[0] + occ_probs_rock[1], 0.0, 1.0)
-                    p_masked = np.where((p_any >= 0.15) & zone_mask[None, :, :], p_any, 0.0)
+                if p_any_acc is not None:
+                    p_any = p_any_acc / float(n_scans)
+                    p_thr = self.dust_prob_threshold if n_scans > 1 else 0.15
+                    p_pwr = self.dust_centroid_power if n_scans > 1 else 2.0
+                    p_masked = np.where((p_any >= p_thr) & zone_mask[None, :, :], p_any, 0.0)
                     pad_prob_mass = float(np.sum(p_masked))
-                    cell_wts = np.sum(p_masked * p_masked, axis=0)
+                    cell_wts = np.sum(np.power(p_masked, p_pwr), axis=0)
 
+                mass_thr = self.dust_min_prob_mass if n_scans > 1 else self.min_pad_prob_mass
                 has_voxels = pad_voxels >= self.min_pad_voxels
-                has_soft = self.use_soft_centroid and (pad_prob_mass >= self.min_pad_prob_mass)
+                has_soft = self.use_soft_centroid and (pad_prob_mass >= mass_thr)
                 rocks_remaining = bool(has_voxels or has_soft)
                 pad_hm_score = 0.0
 

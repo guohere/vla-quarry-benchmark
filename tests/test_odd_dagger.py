@@ -352,3 +352,72 @@ def test_shadow_refusal_and_failure_rock_audit(monkeypatch: pytest.MonkeyPatch) 
         assert res_2x2.failure_state_audit["true_remaining_count"] == 4
     finally:
         env.close()
+
+
+def test_multiscan_dust_temporal_averaging_recovers_single_scan_dropout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify K=5 multi-scan averaging recovers a rock when 1 of 5 scans drops out to 0.0."""
+    env = QuarryLoaderEnv(render_cameras=True)
+    try:
+        sup = TemporalMemoryBEVSupervisor(
+            env=env,
+            bev_checkpoint=None,
+            min_pad_voxels=2,
+            min_pad_prob_mass=1.25,
+            dust_temporal_scans=5,
+            enable_temporal_memory=True,
+            enable_refusal=True,
+        )
+        grid = sup.grid
+        call_counter = {"n": 0}
+
+        def _flaky_dust_perceive(weather_mode="clean", severity=1.0, rng=None, include_gt=False):
+            call_counter["n"] += 1
+            oh = env.render_camera("overhead_cam", apply_perturbation=True, perturb_mode=weather_mode)
+            cb = env.render_camera("cabin_cam", apply_perturbation=True, perturb_mode=weather_mode)
+            occ = np.zeros((grid.nz, grid.ny, grid.nx), dtype=np.int64)
+            probs = np.zeros((2, grid.nz, grid.ny, grid.nx), dtype=np.float32)
+
+            g_pos = env.get_remaining_material_positions("grey_rock")
+            r_pos = env.get_remaining_material_positions("red_ore")
+            # Simulate severe single-scan dust dropout on the FIRST dust scan (call #2 -> empty!)
+            is_first_dust = weather_mode == "dense_dust" and call_counter["n"] == 2
+            if not is_first_dust:
+                for pos, cls_id, p_idx in ((g_pos, CLASS_GREY_ROCK, 0), (r_pos, CLASS_RED_ORE, 1)):
+                    iz, iy, ix, valid = grid.world_to_grid(pos)
+                    for z, y, x, v in zip(iz, iy, ix, valid):
+                        if not v:
+                            continue
+                        occ[z, y, x] = CLASS_RED_ORE if weather_mode == "dense_dust" else cls_id
+                        probs[1 if weather_mode == "dense_dust" else p_idx, z, y, x] = 0.85
+            pred = {
+                "occupancy_3d": occ,
+                "occ_probs_rock": probs,
+                "bev_semantic": np.max(occ, axis=0),
+                "scores": np.array([0.8, 0.8, 0.0, 0.0, 0.0], dtype=np.float32),
+                "centers": np.zeros((5, 3), dtype=np.float32),
+                "mean_reliability": {"camera": 0.4, "lidar": 0.3, "radar": 0.3},
+            }
+            return {}, pred, {"cameras": {"overhead": {"rgb": oh}, "cabin": {"rgb": cb}}}, 1.2
+
+        monkeypatch.setattr(sup.wrapper, "perceive_and_build_vla_obs", _flaky_dust_perceive)
+
+        env.reset(seed=8300, options={"task": 0, "perturb_mode": "clean", "swap_piles": True})
+        sup.begin_episode()
+        gt_grey = env.get_active_pile_center("grey_rock")[:2]
+
+        # Cycle 1 clean locks semantic memory (1 call)
+        d1 = sup.check_pad(env, weather_mode="clean")
+        assert d1.rocks_remaining is True
+        assert call_counter["n"] == 1
+
+        # Cycle 2 dense_dust: first dust scan drops out completely, scans 2..5 recover the rock!
+        d2 = sup.check_pad(env, weather_mode="dense_dust")
+        assert call_counter["n"] == 6  # 1 clean + 5 dust scans
+        assert d2.used_temporal_memory is True
+        assert d2.rocks_remaining is True
+        assert d2.target_xy is not None
+        assert np.linalg.norm(np.array(d2.target_xy) - gt_grey) < 0.15
+    finally:
+        env.close()
