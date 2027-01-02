@@ -61,11 +61,14 @@ class SupervisorDecision:
     pad_voxel_count: int = -1
     pad_bev_cells: int = -1
     pad_heatmap_score: float = -1.0
+    pad_prob_mass: float = -1.0
     latency_ms: float = 0.0
     mean_reliability: Optional[Dict[str, float]] = None
     reason: str = ""
     refused: bool = False
     refusal_reason: str = ""
+    shadow_would_refuse: bool = False
+    shadow_refusal_reason: str = ""
     cam_visibility: float = 1.0
     used_temporal_memory: bool = False
 
@@ -541,6 +544,8 @@ class MultiCycleEpisodeResult:
     s2_refused: bool = False
     refusal_reason: str = ""
     used_temporal_memory_cycles: int = 0
+    failure_state_audit: Dict[str, Any] = field(default_factory=dict)
+    shadow_refusal_events: List[Dict[str, Any]] = field(default_factory=list)
 
 
 class CycleResidualHook:
@@ -579,16 +584,66 @@ def run_multi_cycle_episode(
     swap_piles: bool = False,
     env_reset_options: Optional[Dict[str, Any]] = None,
     cycle_weather_fn: Optional[Callable[[int], str]] = None,
+    s1_weather_fn: Optional[Callable[[int], str]] = None,
+    oracle_target_override: bool = False,
 ) -> MultiCycleEpisodeResult:
     """Execute one complete multi-cycle episode under Hierarchical System-2 / System-1 control.
 
     ``residual_hook`` (Step 2 residual RL) sees and may modify every System-1 command after the
     System-2 dig residual. RL training, validation and this benchmark all run this one function.
     """
-    initial_weather = cycle_weather_fn(1) if cycle_weather_fn is not None else weather_mode
+    from src.perception.temporal_supervisor import is_target_reachable
+
+    def _build_rock_audit(
+        at_cycle: int,
+        trigger: str,
+        dec: Optional[SupervisorDecision],
+    ) -> Dict[str, Any]:
+        rem = env.get_remaining_material_positions(target_mat)
+        rem_xy = [[round(float(p[0]), 3), round(float(p[1]), 3)] for p in rem]
+        any_reach = any(is_target_reachable((float(p[0]), float(p[1]))) for p in rem)
+        gt_xy: Optional[List[float]] = None
+        gt_reach = False
+        if rem.shape[0] > 0:
+            c = env.get_active_pile_center(target_mat)
+            gt_xy = [round(float(c[0]), 3), round(float(c[1]), 3)]
+            gt_reach = bool(is_target_reachable((float(c[0]), float(c[1]))))
+        bev_xy = (
+            [round(float(dec.target_xy[0]), 3), round(float(dec.target_xy[1]), 3)]
+            if (dec is not None and dec.target_xy is not None)
+            else None
+        )
+        loc_err_cm: Optional[float] = None
+        if bev_xy is not None and gt_xy is not None:
+            loc_err_cm = round(
+                float(np.linalg.norm(np.array(bev_xy) - np.array(gt_xy))) * 100.0, 2
+            )
+        return {
+            "at_cycle": int(at_cycle),
+            "trigger": trigger,
+            "true_remaining_count": int(rem.shape[0]),
+            "true_remaining_xy": rem_xy,
+            "true_active_target_xy": gt_xy,
+            "true_any_reachable": bool(any_reach),
+            "true_active_reachable": bool(gt_reach),
+            "bev_pred_target_xy": bev_xy,
+            "bev_loc_err_cm": loc_err_cm,
+            "bev_pad_voxels": int(dec.pad_voxel_count) if dec is not None else -1,
+            "bev_soft_mass": round(float(dec.pad_prob_mass), 3) if dec is not None else -1.0,
+            "cam_visibility": round(float(dec.cam_visibility), 3) if dec is not None else -1.0,
+            "refusal_reason": dec.refusal_reason if dec is not None else "",
+            "was_false_reach_refusal": bool(
+                dec is not None
+                and (dec.refusal_reason == "out_of_reach" or dec.shadow_refusal_reason == "out_of_reach")
+                and any_reach
+            ),
+        }
+
+    initial_s2_weather = cycle_weather_fn(1) if cycle_weather_fn is not None else weather_mode
+    initial_s1_weather = s1_weather_fn(1) if s1_weather_fn is not None else initial_s2_weather
     reset_opts: Dict[str, Any] = {
         "task": task_id,
-        "perturb_mode": initial_weather,
+        "perturb_mode": initial_s1_weather,
         "swap_piles": "random" if swap_piles else False,
     }
     if env_reset_options:
@@ -610,15 +665,49 @@ def run_multi_cycle_episode(
     s2_total_checks = 0
     s2_correct_checks = 0
     total_env_steps = 0
+    failure_state_audit: Dict[str, Any] = {}
+    shadow_refusal_events: List[Dict[str, Any]] = []
+    last_decision: Optional[SupervisorDecision] = None
     if residual_hook is not None:
-        residual_hook.begin_episode(env, initial_weather, max_steps_per_cycle)
+        residual_hook.begin_episode(env, initial_s1_weather, max_steps_per_cycle)
 
     for cycle_idx in range(1, max_cycles + 1):
-        active_weather = cycle_weather_fn(cycle_idx) if cycle_weather_fn is not None else weather_mode
-        env.perturb_mode = active_weather
+        active_s2_weather = cycle_weather_fn(cycle_idx) if cycle_weather_fn is not None else weather_mode
+        active_s1_weather = s1_weather_fn(cycle_idx) if s1_weather_fn is not None else active_s2_weather
+        env.perturb_mode = active_s2_weather
 
         # Step 1: System-2 inspects unoccluded quarry pad from HOME_QPOS
-        decision = supervisor.check_pad(env, weather_mode=active_weather, rng=s2_rng)
+        decision = supervisor.check_pad(env, weather_mode=active_s2_weather, rng=s2_rng)
+
+        # Optional 2x2 causal ablation: replace BEV's predicted presence/target with GT while
+        # keeping BEV's dusty inputs and identical refusal gate behavior.
+        if oracle_target_override:
+            rem_gt = env.get_remaining_material_positions(target_mat)
+            n_rem_gt = int(rem_gt.shape[0])
+            gt_target_xy: Optional[Tuple[float, float]] = None
+            if n_rem_gt > 0:
+                c_gt = env.get_active_pile_center(target_mat)
+                gt_target_xy = (float(c_gt[0]), float(c_gt[1]))
+            # Keep permanent-dust visibility refusal from BEV; re-evaluate reach refusal identically on true target
+            if decision.refused and decision.refusal_reason == "out_of_reach":
+                if gt_target_xy is not None and is_target_reachable(gt_target_xy):
+                    decision.refused = False
+                    decision.refusal_reason = ""
+            if not decision.refused:
+                decision.rocks_remaining = bool(n_rem_gt > 0)
+                decision.target_xy = gt_target_xy
+                if (
+                    decision.rocks_remaining
+                    and gt_target_xy is not None
+                    and getattr(supervisor, "enable_refusal", False)
+                    and not getattr(supervisor, "shadow_refusal", False)
+                    and not is_target_reachable(gt_target_xy)
+                ):
+                    decision.rocks_remaining = False
+                    decision.refused = True
+                    decision.refusal_reason = "out_of_reach"
+
+        last_decision = decision
         s2_latencies.append(decision.latency_ms)
         if decision.mean_reliability:
             s2_reliabilities.append(decision.mean_reliability)
@@ -626,9 +715,23 @@ def run_multi_cycle_episode(
             used_temporal_memory_cycles += 1
         s2_total_checks += 1
 
+        if decision.shadow_would_refuse:
+            shadow_refusal_events.append(
+                _build_rock_audit(
+                    at_cycle=len(cycles),
+                    trigger=f"shadow_refusal:{decision.shadow_refusal_reason}",
+                    dec=decision,
+                )
+            )
+
         if decision.refused:
             s2_refused = True
             refusal_reason = decision.refusal_reason or "refused"
+            failure_state_audit = _build_rock_audit(
+                at_cycle=len(cycles),
+                trigger=f"refusal:{refusal_reason}",
+                dec=decision,
+            )
             break
 
         true_has_remaining = decision.true_remaining_count > 0
@@ -637,6 +740,11 @@ def run_multi_cycle_episode(
         elif (not decision.rocks_remaining) and true_has_remaining:
             # False Negative: S2 thinks pad is clear while rocks remain!
             s2_early_stopped = True
+            failure_state_audit = _build_rock_audit(
+                at_cycle=len(cycles),
+                trigger="s2_early_stop",
+                dec=decision,
+            )
             break
         elif decision.rocks_remaining and (not true_has_remaining):
             # False Positive: S2 wants another cycle even though 4/4 are already cleared!
@@ -645,6 +753,9 @@ def run_multi_cycle_episode(
         if not decision.rocks_remaining:
             # Clean stop: pad is genuinely cleared
             break
+
+        # Switch environment camera mode to active_s1_weather before System-1 observes & acts
+        env.perturb_mode = active_s1_weather
 
         # Record rock scatter geometry at start of this cycle (key for Cycle-2 taxonomy)
         scatter_start = _compute_scatter_metrics(env, target_mat)
@@ -766,10 +877,15 @@ def run_multi_cycle_episode(
                 f"Contamination={final_contam} (target_in_target={final_rocks}/4)."
             )
         elif s2_refused:
-            failure_category = "safe_refusal"
-            failure_detail = (
-                f"System-2 safely refused after cycle {len(cycles)} ({refusal_reason})."
-            )
+            if len(cycles) == 0:
+                failure_category = "safe_refusal"
+                failure_detail = f"System-2 declined before digging (Cycle 0: {refusal_reason})."
+            else:
+                failure_category = "stopped_rocks_unreachable"
+                failure_detail = (
+                    f"System-2 stopped after cycle {len(cycles)} ({refusal_reason}; "
+                    f"cleared={final_rocks}/4)."
+                )
         elif s2_early_stopped:
             failure_category = "s2_early_stop"
             failure_detail = (
@@ -799,6 +915,14 @@ def run_multi_cycle_episode(
                     f"(max_off={cycle2_scatter_cm:.1f}cm), but Cycle 2 failed ({sub}, "
                     f"bucket_travel={cycle2_bucket_travel_m:.2f}m)."
                 )
+
+    # Always capture exact true remaining rock positions on EVERY non-4/4 episode
+    if (not cleared_all_4) and (not failure_state_audit):
+        failure_state_audit = _build_rock_audit(
+            at_cycle=len(cycles),
+            trigger=failure_category,
+            dec=last_decision,
+        )
 
     mean_s2_rel: Dict[str, float] = {}
     if s2_reliabilities:
@@ -835,6 +959,8 @@ def run_multi_cycle_episode(
         s2_refused=s2_refused,
         refusal_reason=refusal_reason,
         used_temporal_memory_cycles=used_temporal_memory_cycles,
+        failure_state_audit=failure_state_audit,
+        shadow_refusal_events=shadow_refusal_events,
     )
 
 

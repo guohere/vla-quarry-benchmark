@@ -151,6 +151,7 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
         device: Optional[str] = None,
         enable_temporal_memory: bool = True,
         enable_refusal: bool = True,
+        shadow_refusal: bool = False,
         c_std_threshold: float = 0.0275,
         l_edge_threshold: float = 0.0215,
         zone_margin_m: float = 0.08,
@@ -171,6 +172,7 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
         )
         self.enable_temporal_memory = bool(enable_temporal_memory)
         self.enable_refusal = bool(enable_refusal)
+        self.shadow_refusal = bool(shadow_refusal)
         self.c_std_threshold = float(c_std_threshold)
         self.l_edge_threshold = float(l_edge_threshold)
         self.zone_margin_m = float(zone_margin_m)
@@ -279,6 +281,8 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
         # Case 1: Color IS observable -> standard BEV + update semantic memory
         # ------------------------------------------------------------------
         used_memory = False
+        shadow_would_refuse = False
+        shadow_refusal_reason = ""
         if color_observable:
             for mat_name, cls_i, d_i in (
                 ("grey_rock", CLASS_GREY_ROCK, 0),
@@ -367,7 +371,7 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
                         ys_grid,
                         nominal_xy=np.array(self._mem_pile_xy[target_mat]),
                     )
-            elif self.enable_refusal:
+            elif self.enable_refusal and not self.shadow_refusal:
                 # Permanent blinding dust from t=0 with NO prior clear look -> SAFE REFUSAL!
                 return SupervisorDecision(
                     rocks_remaining=False,
@@ -377,6 +381,7 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
                     pad_voxel_count=0,
                     pad_bev_cells=0,
                     pad_heatmap_score=0.0,
+                    pad_prob_mass=0.0,
                     latency_ms=lat_ms,
                     mean_reliability=pred.get("mean_reliability"),
                     reason=f"SAFE_REFUSAL:unobservable_material_in_dust(vis={vis_score:.2f})",
@@ -386,7 +391,10 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
                     used_temporal_memory=False,
                 )
             else:
-                # Fallback to baseline single-frame BEV when refusal is explicitly disabled
+                if self.enable_refusal and self.shadow_refusal:
+                    shadow_would_refuse = True
+                    shadow_refusal_reason = "unobservable_material_in_dust"
+                # Fallback to baseline single-frame BEV when refusal is disabled or in shadow mode
                 pad_voxels, pad_prob_mass, target_xy = self._detect_material_on_mask(
                     occ_3d=occ_3d,
                     occ_probs_rock=occ_probs_rock,
@@ -412,25 +420,30 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
                 max_scoop_reach_m=self.max_scoop_reach_m,
                 max_target_x_m=self.max_target_x_m,
             ):
-                return SupervisorDecision(
-                    rocks_remaining=False,
-                    true_remaining_count=true_n_rem,
-                    true_in_target_hopper=true_in_hop,
-                    target_xy=target_xy,
-                    pad_voxel_count=pad_voxels,
-                    pad_bev_cells=pad_bev_cells,
-                    pad_heatmap_score=pad_hm_score,
-                    latency_ms=lat_ms,
-                    mean_reliability=pred.get("mean_reliability"),
-                    reason=(
-                        f"SAFE_REFUSAL:out_of_reach(xy=({target_xy[0]:.2f},{target_xy[1]:.2f}),"
-                        f"vis={vis_score:.2f})"
-                    ),
-                    refused=True,
-                    refusal_reason="out_of_reach",
-                    cam_visibility=vis_score,
-                    used_temporal_memory=used_memory,
-                )
+                if self.shadow_refusal:
+                    shadow_would_refuse = True
+                    shadow_refusal_reason = "out_of_reach"
+                else:
+                    return SupervisorDecision(
+                        rocks_remaining=False,
+                        true_remaining_count=true_n_rem,
+                        true_in_target_hopper=true_in_hop,
+                        target_xy=target_xy,
+                        pad_voxel_count=pad_voxels,
+                        pad_bev_cells=pad_bev_cells,
+                        pad_heatmap_score=pad_hm_score,
+                        pad_prob_mass=pad_prob_mass,
+                        latency_ms=lat_ms,
+                        mean_reliability=pred.get("mean_reliability"),
+                        reason=(
+                            f"SAFE_REFUSAL:out_of_reach(xy=({target_xy[0]:.2f},{target_xy[1]:.2f}),"
+                            f"vis={vis_score:.2f})"
+                        ),
+                        refused=True,
+                        refusal_reason="out_of_reach",
+                        cam_visibility=vis_score,
+                        used_temporal_memory=used_memory,
+                    )
 
         # Clamp final executable target_xy to System2DigResidualController's safe range
         if target_xy is not None:
@@ -451,11 +464,14 @@ class TemporalMemoryBEVSupervisor(BEVSystem2Supervisor):
             pad_voxel_count=pad_voxels,
             pad_bev_cells=pad_bev_cells,
             pad_heatmap_score=pad_hm_score,
+            pad_prob_mass=pad_prob_mass,
             latency_ms=lat_ms,
             mean_reliability=pred.get("mean_reliability"),
             reason=reason,
             refused=False,
             refusal_reason="",
+            shadow_would_refuse=shadow_would_refuse,
+            shadow_refusal_reason=shadow_refusal_reason,
             cam_visibility=vis_score,
             used_temporal_memory=used_memory,
         )

@@ -265,3 +265,90 @@ def test_dagger_miner_zero_leakage_and_recovery(tmp_path: Path) -> None:
         dagger_repeat=2,
     )
     assert merged["counts"]["train"] == 1 + 2 * report["bev_hard_frames_saved"]
+
+
+def test_shadow_refusal_and_failure_rock_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify shadow refusal logs without stopping, and true rock audit fires on every failure type."""
+    env = QuarryLoaderEnv(control_hz=10, max_steps=600, render_cameras=True)
+    try:
+        sup = TemporalMemoryBEVSupervisor(
+            env=env,
+            bev_checkpoint=None,
+            min_pad_voxels=2,
+            min_pad_prob_mass=0.8,
+            enable_temporal_memory=True,
+            enable_refusal=True,
+            shadow_refusal=True,
+        )
+        grid = sup.grid
+
+        def _fake_far_perceive(weather_mode="clean", severity=1.0, rng=None, include_gt=False):
+            oh = env.render_camera("overhead_cam", apply_perturbation=True, perturb_mode=weather_mode)
+            cb = env.render_camera("cabin_cam", apply_perturbation=True, perturb_mode=weather_mode)
+            occ = np.zeros((grid.nz, grid.ny, grid.nx), dtype=np.int64)
+            probs = np.zeros((2, grid.nz, grid.ny, grid.nx), dtype=np.float32)
+            # Place a fake rock detection at x=1.70 m (beyond 1.62 m reach) so reach gate triggers!
+            iz, iy, ix, valid = grid.world_to_grid(np.array([[1.70, 0.42, 0.05]], dtype=np.float64))
+            occ[iz[0], iy[0], ix[0]] = CLASS_GREY_ROCK
+            probs[0, iz[0], iy[0], ix[0]] = 0.95
+            pred = {
+                "occupancy_3d": occ,
+                "occ_probs_rock": probs,
+                "bev_semantic": np.max(occ, axis=0),
+                "scores": np.array([0.9, 0.1, 0.0, 0.0, 0.0], dtype=np.float32),
+                "centers": np.zeros((5, 3), dtype=np.float32),
+                "mean_reliability": {"camera": 0.5, "lidar": 0.3, "radar": 0.2},
+            }
+            return {}, pred, {"cameras": {"overhead": {"rgb": oh}, "cabin": {"rgb": cb}}}, 1.0
+
+        monkeypatch.setattr(sup.wrapper, "perceive_and_build_vla_obs", _fake_far_perceive)
+
+        # In shadow mode, episode MUST NOT stop at Cycle 0, MUST record shadow_refusal_events,
+        # and MUST populate failure_state_audit with true remaining rock positions!
+        res = run_multi_cycle_episode(
+            env=env,
+            runner=_NoOpFailingRunner(),
+            supervisor=sup,
+            seed=8100,
+            task_id=0,
+            max_cycles=1,
+            max_steps_per_cycle=5,
+            weather_mode="clean",
+            use_s2_residual=False,
+        )
+        assert res.s2_refused is False
+        assert res.cycles_executed == 1
+        assert len(res.shadow_refusal_events) == 1
+        assert res.shadow_refusal_events[0]["was_false_reach_refusal"] is True
+        assert res.failure_state_audit["true_remaining_count"] == 4
+        assert len(res.failure_state_audit["true_remaining_xy"]) == 4
+        assert res.failure_state_audit["true_any_reachable"] is True
+
+        # Verify 2x2 separation: s1_weather_fn keeps S2 dusty while S1 stays clean!
+        seen_s2_w = []
+        orig_check = sup.check_pad
+
+        def _spy_check(e, weather_mode="clean", rng=None):
+            seen_s2_w.append(weather_mode)
+            return orig_check(e, weather_mode=weather_mode, rng=rng)
+
+        monkeypatch.setattr(sup, "check_pad", _spy_check)
+        res_2x2 = run_multi_cycle_episode(
+            env=env,
+            runner=_NoOpFailingRunner(),
+            supervisor=sup,
+            seed=8300,
+            task_id=0,
+            max_cycles=2,
+            max_steps_per_cycle=3,
+            weather_mode="transient_dust",
+            cycle_weather_fn=lambda c: "clean" if c == 1 else "dense_dust",
+            s1_weather_fn=lambda c: "clean",
+            oracle_target_override=True,
+            use_s2_residual=False,
+        )
+        assert seen_s2_w == ["clean", "dense_dust"]
+        assert env.perturb_mode == "clean"
+        assert res_2x2.failure_state_audit["true_remaining_count"] == 4
+    finally:
+        env.close()
