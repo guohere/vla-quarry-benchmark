@@ -37,38 +37,50 @@ else
   echo "[run_odd_dagger] Step-2 Residual RL checkpoint not found; benchmarking v2.2 stack."
 fi
 
-echo "=== [1/5] Phase A: 4-Tier ODD Benchmark BEFORE DAgger (Baseline vs Temporal-Safe) ==="
-python -m src.eval.odd_benchmark \
-  --vla-checkpoint "$VLA_CKPT" \
-  --bev-checkpoint "$BEV_CKPT" \
-  "${RESIDUAL_ARGS[@]}" \
-  --episodes-per-tier "$EPISODES_PER_TIER" \
-  --systems expert baseline temporal_safe \
-  --label-prefix "Before-DAgger" \
-  --output-dir "$OUT/odd_eval_before"
-
-echo "=== [2/5] Phase B.1: Automated DAgger Failure Mining (disjoint seeds 2000+) ==="
-python -m src.data.dagger_miner \
-  --vla-checkpoint "$VLA_CKPT" \
-  --bev-checkpoint "$BEV_CKPT" \
-  "${RESIDUAL_ARGS[@]}" \
-  --use-temporal-supervisor \
-  --num-mining-episodes "$MINING_EPS" \
-  --replay-c1-episodes "$REPLAY_C1_EPS" \
-  --seed-start 2000 \
-  --output-dir "$OUT/dagger_round1" \
-  --backend auto
-
-echo "=== [3/5] Phase B.2: Warm-Start Fine-Tune BEV Perception on Base + DAgger Hard Frames ==="
-# Collect a small fresh base set on disjoint seeds (100+) if not already present, then merge with DAgger frames
-if [ ! -f "$OUT/bev_base/manifest.json" ]; then
-  python -m src.perception.dataset \
-    --output-dir "$OUT/bev_base" \
-    --num-episodes 40 \
-    --num-multicycle-scenes 300 \
-    --seed 100
+if [ -f "$OUT/odd_eval_before/odd_benchmark.json" ]; then
+  echo "=== [1/5] Skipping Phase A (already complete: $OUT/odd_eval_before/odd_benchmark.json) ==="
+else
+  echo "=== [1/5] Phase A: 4-Tier ODD Benchmark BEFORE DAgger (Baseline vs Temporal-Safe) ==="
+  python -m src.eval.odd_benchmark \
+    --vla-checkpoint "$VLA_CKPT" \
+    --bev-checkpoint "$BEV_CKPT" \
+    "${RESIDUAL_ARGS[@]}" \
+    --episodes-per-tier "$EPISODES_PER_TIER" \
+    --systems expert baseline temporal_safe \
+    --label-prefix "Before-DAgger" \
+    --output-dir "$OUT/odd_eval_before"
 fi
-python -c "
+
+if [ -f "$OUT/dagger_round1/dagger_report.json" ]; then
+  echo "=== [2/5] Skipping Phase B.1 DAgger Mining (already complete: $OUT/dagger_round1/dagger_report.json) ==="
+else
+  echo "=== [2/5] Phase B.1: Automated DAgger Failure Mining (disjoint seeds 2000+) ==="
+  python -m src.data.dagger_miner \
+    --vla-checkpoint "$VLA_CKPT" \
+    --bev-checkpoint "$BEV_CKPT" \
+    "${RESIDUAL_ARGS[@]}" \
+    --use-temporal-supervisor \
+    --num-mining-episodes "$MINING_EPS" \
+    --replay-c1-episodes "$REPLAY_C1_EPS" \
+    --seed-start 2000 \
+    --output-dir "$OUT/dagger_round1" \
+    --backend auto
+fi
+
+BEV_DAGGER_CKPT="$OUT/bev_dagger_finetuned/checkpoints/gated_fusion/best.pt"
+if [ -f "$BEV_DAGGER_CKPT" ]; then
+  echo "=== [3/5] Skipping Phase B.2 BEV Fine-Tune (already complete: $BEV_DAGGER_CKPT) ==="
+else
+  echo "=== [3/5] Phase B.2: Warm-Start Fine-Tune BEV Perception on Base + DAgger Hard Frames ==="
+  # Collect a small fresh base set on disjoint seeds (100+) if not already present, then merge with DAgger frames
+  if [ ! -f "$OUT/bev_base/manifest.json" ]; then
+    python -m src.perception.dataset \
+      --output-dir "$OUT/bev_base" \
+      --num-episodes 40 \
+      --num-multicycle-scenes 300 \
+      --seed 100
+  fi
+  python -c "
 from pathlib import Path
 from src.data.dagger_miner import merge_perception_datasets
 m = merge_perception_datasets(
@@ -79,25 +91,24 @@ m = merge_perception_datasets(
 )
 print('[merge_bev] Merged dataset counts:', m['counts'])
 "
-python -m src.perception.train_perception \
-  --dataset-dir "$OUT/bev_merged" \
-  --output-dir "$OUT/bev_dagger_finetuned" \
-  --modes gated_fusion \
-  --dual-camera \
-  --init-from "$BEV_CKPT" \
-  --epochs "$DAGGER_BEV_EPOCHS" \
-  --batch-size 8 \
-  --lr 2e-4 \
-  --modality-dropout 0.25
-
-BEV_DAGGER_CKPT="$OUT/bev_dagger_finetuned/checkpoints/gated_fusion/best.pt"
+  python -m src.perception.train_perception \
+    --dataset-dir "$OUT/bev_merged" \
+    --output-dir "$OUT/bev_dagger_finetuned" \
+    --modes gated_fusion \
+    --dual-camera \
+    --init-from "$BEV_CKPT" \
+    --epochs "$DAGGER_BEV_EPOCHS" \
+    --batch-size 8 \
+    --lr 2e-4 \
+    --modality-dropout 0.25
+fi
 
 echo "=== [4/5] Phase B.3: Replay-Mixed DAgger Fine-Tuning of SmolVLA ==="
 python -m src.train.train_smolvla \
   --dataset-dir "$OUT/dagger_round1/dataset_dagger" \
   --output-dir "$OUT/vla_dagger_finetuned" \
   --run-name smolvla_v23_dagger \
-  --resume-from "$VLA_CKPT" \
+  --resume-from-checkpoint "$VLA_CKPT" \
   --augment-vision \
   --steps "$DAGGER_VLA_STEPS" \
   --batch-size 32 \
